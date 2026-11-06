@@ -10,6 +10,9 @@ const findTrack = (trackPath) => `
     if not current_track:
         return {"status": "error", "message": "Track not found in Designer, refresh the data"}`
 
+// One Python tuple list of (beat, text) for a chunk. Text goes through pyString(), not JSON.stringify.
+const pyItems = (ops) => ops.map((op) => `(${JSON.stringify(op.beat)}, ${pyString(op.text.trim())})`).join(', ')
+
 // ops: [{ beat, text }], an empty text removes the note. Beats must be passed exactly as read
 // from the snapshot: noteAtBeat() only matches the exact beat.
 // Never setNoteAtBeat(b, ""): it leaves an empty Cue on the track that removeNoteAtBeat()
@@ -18,14 +21,9 @@ export async function writeNotes(trackPath, ops) {
   let set = 0
   let removed = 0
   for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
-    // Note text is free text: each item goes through pyString(), not JSON.stringify.
-    const items = ops
-      .slice(i, i + CHUNK_SIZE)
-      .map((op) => `(${JSON.stringify(op.beat)}, ${pyString(op.text.trim())})`)
-      .join(', ')
     const script = `
 def run():${findTrack(trackPath)}
-    current_items = [${items}]
+    current_items = [${pyItems(ops.slice(i, i + CHUNK_SIZE))}]
     markDirty(current_track)
     set_count = 0
     removed_count = 0
@@ -35,6 +33,37 @@ def run():${findTrack(trackPath)}
             set_count += 1
         elif current_track.noteAtBeat(beat):
             current_track.removeNoteAtBeat(beat)
+            removed_count += 1
+    current_track.saveOnDelete()
+    return {"status": "success", "set": set_count, "removed": removed_count}
+return run()
+`
+    const result = await runScript(script)
+    set += result.set
+    removed += result.removed
+  }
+  return { set, removed }
+}
+
+// ops: [{ beat, text }], an empty text removes the CUE tag. Conflicts are checked by the caller
+// (fresh read right before writing), so an existing tag is overwritten.
+// removeTagAtBeat() leaves no empty tag behind and keeps a note on the same beat (verified r34.2).
+export async function writeCues(trackPath, ops) {
+  let set = 0
+  let removed = 0
+  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+    const script = `
+def run():${findTrack(trackPath)}
+    current_items = [${pyItems(ops.slice(i, i + CHUNK_SIZE))}]
+    markDirty(current_track)
+    set_count = 0
+    removed_count = 0
+    for beat, text in current_items:
+        if text:
+            current_track.setTagAtBeat(beat, Tag(Tag.CUE, text))
+            set_count += 1
+        elif current_track.tagAtBeat(beat, Tag.CUE):
+            current_track.removeTagAtBeat(beat, Tag.CUE)
             removed_count += 1
     current_track.saveOnDelete()
     return {"status": "success", "set": set_count, "removed": removed_count}

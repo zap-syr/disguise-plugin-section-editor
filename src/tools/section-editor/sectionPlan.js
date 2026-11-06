@@ -1,0 +1,316 @@
+import { sectionIndexAt, BEAT_EPS as EPS } from '../../utils/sections.js'
+import { parseCue, formatCue, incrementCue, isValidCue, CUE_MAX_LENGTH } from './cueNumbers.js'
+
+// Per-row edits, keyed by String(beat):
+//   draft[key] = { beat, seconds, note?: { text, original }, cue?: { text, original } }
+// original is the Designer text when the edit started ('' when there was none); it detects values
+// changed in Designer while the edit was pending. An empty text removes the note / cue.
+export const NO_DRAFT = Object.freeze({})
+
+// Designer notes are single-line: line breaks become spaces, outer spaces are dropped.
+export function normalizeNote(text) {
+  return String(text ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim()
+}
+
+export function normalizeCue(text) {
+  return String(text ?? '').replace(/\s+/g, '')
+}
+
+// One part (note or cue) of a row, with the draft applied. Actions:
+//   'keep'     unchanged (or an edit that ends up equal to the Designer text)
+//   'empty'    nothing in Designer, nothing typed
+//   'new'      to create
+//   'change'   to rewrite
+//   'remove'   to delete
+//   'conflict' changed in Designer after the edit started: not written
+function buildPart(current, edit) {
+  const part = { current, text: current ?? '', action: current === null ? 'empty' : 'keep', edited: false }
+  if (!edit) return part
+  part.text = edit.text
+  part.edited = edit.text !== (current ?? '')
+  if (!part.edited) return part
+  if ((current ?? '') !== edit.original) part.action = 'conflict'
+  else if (current === null) part.action = 'new'
+  else part.action = edit.text ? 'change' : 'remove'
+  return part
+}
+
+export function isWritten(part) {
+  return part.action === 'new' || part.action === 'change' || part.action === 'remove'
+}
+
+// The cue a row ends up with once the draft is applied ('' = none). A conflict keeps the Designer value.
+export function shownCue(row) {
+  const c = row.cue
+  if (c.action === 'remove') return ''
+  if (c.action === 'conflict') return c.current ?? ''
+  return c.text
+}
+
+// Every section start, note and cue tag of the track, merged by beat and sorted, with the draft
+// applied. Pure function: same inputs give the same list.
+// Note fields stay flat on the row (current, text, action, edited); the cue is in row.cue.
+export function buildSectionList(snapshot, draft = NO_DRAFT) {
+  const list = { rows: [], errors: [] }
+  if (!snapshot) return list
+  if (!snapshot.track) {
+    list.errors.push('Track not found in Designer')
+    return list
+  }
+
+  const { sections } = snapshot
+  const items = new Map()
+  // Notes and cues read from Designer can differ from a section start by float noise: merge by EPS.
+  const slot = (beat, seconds) => {
+    const exact = items.get(String(beat))
+    if (exact) return exact
+    for (const item of items.values()) if (Math.abs(item.beat - beat) < EPS) return item
+    const item = { key: String(beat), beat, seconds, note: null, cue: null }
+    items.set(item.key, item)
+    return item
+  }
+  for (const s of sections) slot(s.beat, s.seconds)
+  // The exact beats read from Designer are kept for writing: noteAtBeat() / tagAtBeat() match exactly.
+  for (const n of snapshot.notes ?? []) {
+    const item = slot(n.beat, n.seconds)
+    item.note = n.text
+    item.noteBeat = n.beat
+  }
+  for (const c of snapshot.cues ?? []) {
+    const item = slot(c.beat, null)
+    item.cue = c.text
+    item.cueBeat = c.beat
+    if (item.seconds == null) item.seconds = secondsAt(snapshot, c.beat)
+  }
+  for (const [key, d] of Object.entries(draft)) {
+    if (!items.has(key)) items.set(key, { key, beat: d.beat, seconds: d.seconds, note: null, cue: null })
+  }
+
+  for (const item of items.values()) {
+    const d = draft[item.key]
+    const atSectionStart = sections.some((s) => Math.abs(s.beat - item.beat) < EPS)
+    const note = buildPart(item.note, d?.note)
+    const cue = buildPart(item.cue, d?.cue)
+    note.writeBeat = item.noteBeat ?? item.beat
+    cue.writeBeat = item.cueBeat ?? item.beat
+    // Cues belong on section starts; a cue found elsewhere is still shown and editable.
+    cue.editable = atSectionStart || item.cue !== null || !!d?.cue
+    cue.invalid = false
+    cue.duplicate = false
+    // A slot off a section start with nothing left in it is not shown.
+    if (!atSectionStart && note.action === 'empty' && cue.action === 'empty') continue
+    list.rows.push({
+      key: item.key,
+      beat: item.beat,
+      seconds: item.seconds,
+      section: sections.length ? sectionIndexAt(sections, item.beat) + 1 : null,
+      atSectionStart,
+      ...note,
+      cue,
+    })
+  }
+  list.rows.sort((a, b) => a.beat - b.beat)
+
+  // Cue checks on the values to write: format and the same number twice on the track.
+  const used = new Map()
+  for (const row of list.rows) {
+    const text = shownCue(row)
+    if (text) used.set(text, (used.get(text) ?? 0) + 1)
+  }
+  for (const row of list.rows) {
+    const c = row.cue
+    if (c.action !== 'new' && c.action !== 'change') continue
+    c.invalid = !isValidCue(c.text)
+    c.duplicate = used.get(c.text) > 1
+  }
+  return list
+}
+
+// Seconds of a beat that is not a section start, through the nearest section (cues read from
+// Designer come without seconds).
+function secondsAt(snapshot, beat) {
+  const { sections, track } = snapshot
+  if (!sections.length) return 0
+  const i = sectionIndexAt(sections, beat)
+  const next = sections[i + 1] ?? { beat: track.lengthBeats, seconds: track.lengthSeconds }
+  const span = next.beat - sections[i].beat
+  const ratio = span > 0 ? (beat - sections[i].beat) / span : 0
+  return sections[i].seconds + ratio * (next.seconds - sections[i].seconds)
+}
+
+// Operations for the write service: an empty text removes the note / cue.
+export function buildNoteOps(list) {
+  return list.rows.filter(isWritten).map((r) => ({ beat: r.writeBeat, text: r.action === 'remove' ? '' : r.text }))
+}
+export function buildCueOps(list) {
+  return list.rows.filter((r) => isWritten(r.cue)).map((r) => ({ beat: r.cue.writeBeat, text: r.cue.action === 'remove' ? '' : r.cue.text }))
+}
+
+export function summarize(list) {
+  const count = (get, action) => list.rows.filter((r) => get(r).action === action).length
+  const part = (get) => ({
+    create: count(get, 'new'),
+    change: count(get, 'change'),
+    remove: count(get, 'remove'),
+    conflict: count(get, 'conflict'),
+  })
+  const note = part((r) => r)
+  const cue = part((r) => r.cue)
+  return {
+    notes: list.rows.filter((r) => r.current !== null).length,
+    cues: list.rows.filter((r) => r.cue.current !== null).length,
+    note,
+    cue,
+    invalidCues: list.rows.filter((r) => r.cue.invalid).length,
+    duplicateCues: list.rows.filter((r) => r.cue.duplicate).length,
+    toWrite: note.create + note.change + note.remove + cue.create + cue.change + cue.remove,
+  }
+}
+
+// Draft parts with nothing left to do: Designer already has the typed text (after Apply, or an
+// edit reverted by hand). Conflicts stay until the user resolves them. Returns [{ key, part }].
+export function settledParts(list, draft) {
+  const rows = new Map(list.rows.map((r) => [r.key, r]))
+  const settled = []
+  for (const [key, d] of Object.entries(draft)) {
+    const row = rows.get(key)
+    if (d.note && (!row || row.text === (row.current ?? ''))) settled.push({ key, part: 'note' })
+    if (d.cue && (!row || row.cue.text === (row.cue.current ?? ''))) settled.push({ key, part: 'cue' })
+  }
+  return settled
+}
+
+// --- Fill the notes of the selected rows from a template ---
+
+export const DEFAULT_FILL = {
+  template: 'Panel {n}',
+  start: 1,
+  step: 1,
+  digits: 1,
+  existing: 'overwrite', // 'overwrite' | 'skip'
+}
+
+export const FILL_TOKENS = [
+  { token: '{n}', title: 'Counter: Start, Step, Digits' },
+  { token: '{s}', title: 'Section number' },
+  { token: '{cue}', title: 'CUE tag of the row; rows without a cue are skipped' },
+  { token: '{text}', title: 'Current note text; rows without a note are skipped' },
+]
+
+export function fillErrors(settings) {
+  const errors = []
+  if (!normalizeNote(settings.template)) errors.push('Template is empty')
+  if (!Number.isInteger(settings.start)) errors.push('Start must be a whole number')
+  if (!Number.isInteger(settings.step)) errors.push('Step must be a whole number')
+  if (!(settings.digits >= 1 && settings.digits <= 6)) errors.push('Digits: 1 to 6')
+  return errors
+}
+
+// Texts for the given rows (in beat order). Skipped rows do not take a number, so the counter has
+// no gaps. A row is skipped when a {cue} / {text} it uses is empty: "GO {cue}" without a tag
+// would leave a bare "GO". {cue} is the cue the row shows, draft included.
+// Returns [{ row, text }] for the rows to change.
+export function buildFill(rows, settings) {
+  if (fillErrors(settings).length) return []
+  const usesCue = settings.template.includes('{cue}')
+  const usesText = settings.template.includes('{text}')
+  const result = []
+  let n = settings.start
+  for (const row of rows) {
+    const shown = row.action === 'remove' ? '' : row.text
+    const cue = shownCue(row)
+    if (settings.existing === 'skip' && shown) continue
+    if ((usesCue && !cue) || (usesText && !shown)) continue
+    const counter = String(Math.abs(n)).padStart(settings.digits, '0')
+    const text = normalizeNote(
+      settings.template.replace(/\{(n|s|cue|text)\}/g, (_, token) => {
+        if (token === 'n') return (n < 0 ? '-' : '') + counter
+        if (token === 's') return row.section ?? ''
+        if (token === 'cue') return cue
+        return shown
+      }),
+    )
+    if (!text) continue
+    result.push({ row, text })
+    n += settings.step
+  }
+  return result
+}
+
+// --- Fill the cues of the selected rows with numbers ---
+
+export const DEFAULT_CUE_FILL = {
+  numberMode: 'continue', // 'continue' | 'manual'
+  startNumber: '1',
+  step: 1,
+  every: 1,
+  level: 1,
+  existing: 'keep', // 'keep' | 'overwrite'
+}
+
+// Numbers for the selected rows (in beat order). Only rows that can hold a cue take part; "every"
+// picks every Nth of them. Continue starts after the last cue shown before the first picked row;
+// with Keep, a kept numeric cue becomes the base for the next number (in Continue mode).
+// Returns { items: [{ row, text }], errors, previous: { text, beat } | null, startFromNumber }.
+export function buildCueFill(selected, allRows, settings) {
+  const result = { items: [], errors: [], previous: null, startFromNumber: false }
+  const every = Math.trunc(settings.every)
+  const step = Math.trunc(settings.step)
+  if (!(every >= 1)) result.errors.push('Tag every must be 1 or more')
+  if (!(step >= 1)) result.errors.push('Count by must be 1 or more')
+
+  const targets = selected.filter((r) => r.cue.editable).filter((_, k) => k % Math.max(1, every) === 0)
+  if (!targets.length) {
+    result.errors.push('No selected row can hold a cue')
+    return result
+  }
+
+  const first = targets[0].beat
+  const before = allRows.filter((r) => r.beat < first - EPS && shownCue(r))
+  if (before.length) {
+    const last = before[before.length - 1]
+    result.previous = { text: shownCue(last), beat: last.beat, seconds: last.seconds }
+  }
+
+  let current = null
+  if (settings.numberMode === 'continue' && result.previous) {
+    const previous = parseCue(result.previous.text)
+    if (previous) current = incrementCue(previous, settings.level, step)
+    else result.errors.push(`Cue "${result.previous.text}" is not a number, use Manual`)
+  } else {
+    result.startFromNumber = true
+    current = parseCue(settings.startNumber)
+    if (!current) result.errors.push('First number format: X, X.Y or X.Y.Z')
+  }
+  if (result.errors.length) return result
+
+  for (const row of targets) {
+    const existing = shownCue(row)
+    if (existing && settings.existing === 'keep') {
+      const kept = parseCue(existing)
+      if (settings.numberMode === 'continue' && kept) current = incrementCue(kept, settings.level, step)
+      continue
+    }
+    result.items.push({ row, text: formatCue(current) })
+    current = incrementCue(current, settings.level, step)
+  }
+  if (result.items.some((i) => i.text.length > CUE_MAX_LENGTH)) {
+    result.errors.push(`Cue number longer than ${CUE_MAX_LENGTH} characters`)
+  }
+  return result
+}
+
+// --- Find and replace in notes (literal, case-insensitive like the filter) ---
+
+export function buildReplace(rows, find, replacement) {
+  const needle = find.trim()
+  if (!needle) return []
+  const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')
+  const result = []
+  for (const row of rows) {
+    if (row.action === 'remove' || !pattern.test(row.text)) continue
+    pattern.lastIndex = 0
+    result.push({ row, text: normalizeNote(row.text.replace(pattern, () => replacement)) })
+  }
+  return result
+}

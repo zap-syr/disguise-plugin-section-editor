@@ -4,21 +4,25 @@ import { defineAsyncComponent } from 'vue'
 // icon: SVG path data for a 24x24 viewBox, drawn with a stroke.
 export const tools = [
   {
+    id: 'section-editor',
+    title: 'Section Editor',
+    description: 'Cues and notes of sections',
+    icon: 'M4 6h16 M4 12h16 M4 18h16 M9 3v18',
+    component: defineAsyncComponent(() => import('./section-editor/SectionEditorTool.vue')),
+  },
+  {
     id: 'cue-tagger',
     title: 'Cue Tagger',
     description: 'Cue tags on section starts',
     icon: 'M5 4h10l4 4v12H5z M9 10h6 M9 14h6 M9 18h3',
     component: defineAsyncComponent(() => import('./cue-tagger/CueTaggerTool.vue')),
   },
-  {
-    id: 'note-editor',
-    title: 'Note Editor',
-    description: 'Create and edit timeline notes',
-    icon: 'M4 5h16v11H9l-5 4z M8 9h8 M8 12h5',
-    component: defineAsyncComponent(() => import('./note-editor/NoteEditorTool.vue')),
-  },
 ]
 
+// Ids of tools that were merged into another one, so a saved choice still opens the right tool.
+const RENAMED = { 'note-editor': 'section-editor' }
+
 export function findTool(id) {
-  return tools.find((t) => t.id === id) || tools[0]
+  const target = RENAMED[id] ?? id
+  return tools.find((t) => t.id === target) || tools[0]
 }

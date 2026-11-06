@@ -1,19 +1,24 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, reactive, ref, watch } from 'vue'
 import TextField from '../../components/ui/TextField.vue'
 import CheckBox from '../../components/ui/CheckBox.vue'
 import NumberStepper from '../../components/ui/NumberStepper.vue'
 import SegmentedControl from '../../components/ui/SegmentedControl.vue'
+import CueFillForm from './CueFillForm.vue'
 import { useTimeline } from '../../composables/useTimeline.js'
 import { useToast } from '../../composables/useToast.js'
 import { useToolSettings } from '../../composables/useToolSettings.js'
 import { formatTimecode } from '../../utils/timecode.js'
-import { BEAT_EPS } from '../../utils/sections.js'
+import { BEAT_EPS, sectionIndexAt } from '../../utils/sections.js'
 import {
-  buildNoteList, buildOps, summarize, settledKeys, normalizeNote, NO_DRAFT,
-  buildFill, fillErrors, buildReplace, DEFAULT_FILL, FILL_TOKENS,
-} from './notePlan.js'
-import { writeNotes, jumpToBeat } from './noteEditorService.js'
+  buildSectionList, buildNoteOps, buildCueOps, summarize, settledParts, normalizeNote, normalizeCue, shownCue, NO_DRAFT,
+  buildFill, fillErrors, buildReplace, DEFAULT_FILL, FILL_TOKENS, buildCueFill, DEFAULT_CUE_FILL,
+} from './sectionPlan.js'
+import { isValidCue, CUE_MAX_LENGTH } from './cueNumbers.js'
+import { migrateSettings } from './migrate.js'
+import { writeNotes, writeCues, jumpToBeat } from './sectionEditorService.js'
+
+migrateSettings()
 
 const { snapshot, loading, refresh } = useTimeline()
 const { show: showToast } = useToast()
@@ -33,52 +38,78 @@ function editableDraft() {
   return (draftsByTrack[trackKey.value] ??= {})
 }
 
-const list = computed(() => buildNoteList(snapshot.value, draft.value))
+const list = computed(() => buildSectionList(snapshot.value, draft.value))
 const counts = computed(() => summarize(list.value))
-const toWrite = computed(() => counts.value.create + counts.value.change + counts.value.remove)
 const hasDraft = computed(() => Object.keys(draft.value).length > 0)
 
 // Every refresh drops edits that Designer already matches (after Apply, or the same text typed there).
 watch(snapshot, (s) => {
   const d = s?.track && draftsByTrack[s.track.path]
-  if (d) for (const key of settledKeys(s, d)) delete d[key]
+  if (!d) return
+  for (const { key, part } of settledParts(buildSectionList(s, d), d)) {
+    delete d[key][part]
+    if (!d[key].note && !d[key].cue) delete d[key]
+  }
 })
 
-// Filtering hides the empty section slots: only notes can match.
+// Filtering hides rows with neither a cue nor a note: only text can match.
 const visibleRows = computed(() => {
   const q = filter.value.trim().toLowerCase()
   if (!q) return list.value.rows
-  return list.value.rows.filter((r) => r.action !== 'empty' && `${r.text}\n${r.current ?? ''}`.toLowerCase().includes(q))
+  return list.value.rows.filter((r) => {
+    if (r.action === 'empty' && r.cue.action === 'empty') return false
+    return `${r.text}\n${r.current ?? ''}\n${r.cue.text}\n${r.cue.current ?? ''}`.toLowerCase().includes(q)
+  })
 })
 
 // The original text is kept from the first edit: it is what Designer had when editing started.
-function setDraft(row, text) {
+function setPart(row, part, value, current) {
   const d = editableDraft()
-  const value = normalizeNote(text)
-  if (value === (row.current ?? '')) {
-    delete d[row.key]
+  const entry = d[row.key]
+  if (value === (current ?? '')) {
+    if (entry) {
+      delete entry[part]
+      if (!entry.note && !entry.cue) delete d[row.key]
+    }
     return
   }
-  d[row.key] = { beat: row.beat, seconds: row.seconds, text: value, original: d[row.key]?.original ?? row.current ?? '' }
+  const next = entry ?? (d[row.key] = { beat: row.beat, seconds: row.seconds })
+  next[part] = { text: value, original: entry?.[part]?.original ?? current ?? '' }
 }
 
-function revert(row) {
+function setNote(row, text) {
+  setPart(row, 'note', normalizeNote(text), row.current)
+}
+
+function setCue(row, text) {
+  setPart(row, 'cue', normalizeCue(text), row.cue.current)
+}
+
+function revertPart(row, part) {
+  const d = editableDraft()
+  if (!d[row.key]) return
+  delete d[row.key][part]
+  if (!d[row.key].note && !d[row.key].cue) delete d[row.key]
+}
+
+function revertRow(row) {
   delete editableDraft()[row.key]
 }
 
-function removeNote(row) {
-  setDraft(row, '')
-}
-
-// Conflict: the note changed in Designer meanwhile. Keep mine writes over the new Designer text.
+// Conflict: the value changed in Designer meanwhile. Keep mine writes over the new Designer value.
 function keepMine(row) {
-  editableDraft()[row.key].original = row.current ?? ''
+  const entry = editableDraft()[row.key]
+  if (entry?.note && row.action === 'conflict') entry.note.original = row.current ?? ''
+  if (entry?.cue && row.cue.action === 'conflict') entry.cue.original = row.cue.current ?? ''
 }
 
 function discard() {
   delete draftsByTrack[trackKey.value]
-  editingKey.value = null
+  editing.value = null
 }
+
+const hasConflict = (row) => row.action === 'conflict' || row.cue.action === 'conflict'
+const isEdited = (row) => row.edited || row.cue.edited
 
 // --- Selection: per track, keyed like the draft. Actions use the selected rows the filter shows ---
 
@@ -202,8 +233,6 @@ function endDrag() {
   drag = null
 }
 
-onBeforeUnmount(endDrag)
-
 // Mouse clicks are handled on pointerdown; this keeps Space / Enter on a focused checkbox working.
 function onCheckToggle(row, value, event) {
   if (event.detail === 0) toggleRow(row, value, event)
@@ -225,43 +254,84 @@ function clearSelection() {
   lastToggled = null
 }
 
-// Re-reads the track first: the operator has just selected on the Designer timeline.
-async function selectFromTimeline() {
-  let fresh
+function selectRows(rows) {
+  clearSelection()
+  const s = editableSelection()
+  for (const row of rows) s[row.key] = true
+}
+
+// Both re-read the track first: the operator has just worked on the Designer timeline.
+async function freshSnapshot() {
   try {
-    fresh = await refresh()
+    return await refresh()
   } catch (e) {
     showToast(e.message, 'error')
-    return
+    return null
   }
-  const range = fresh?.selection
+}
+
+async function selectFromTimeline() {
+  const fresh = await freshSnapshot()
+  if (!fresh) return
+  const range = fresh.selection
   if (!range) {
     showToast('Select a range or layers on the timeline first', 'error')
     return
   }
   const rows = visibleRows.value.filter((r) => r.beat >= range.startBeat - BEAT_EPS && r.beat < range.endBeat - BEAT_EPS)
   if (!rows.length) {
-    showToast('No notes or section starts inside the timeline selection', 'error')
+    showToast('No rows inside the timeline selection', 'error')
     return
   }
-  clearSelection()
-  const s = editableSelection()
-  for (const row of rows) s[row.key] = true
+  selectRows(rows)
 }
 
-function removeSelected() {
-  for (const row of selectedRows.value) {
-    if (row.current !== null) setDraft(row, '')
-    else revert(row)
+async function selectFromPlayhead() {
+  const fresh = await freshSnapshot()
+  if (!fresh?.track?.isGui) return
+  const start = fresh.sections.length ? fresh.sections[sectionIndexAt(fresh.sections, fresh.playheadBeat)].beat : 0
+  const rows = visibleRows.value.filter((r) => r.beat >= start - BEAT_EPS)
+  if (!rows.length) {
+    showToast('No rows from the playhead to the end', 'error')
+    return
+  }
+  selectRows(rows)
+}
+
+// --- Remove: cues, notes or both of the selected rows ---
+
+const removeOpen = ref(false)
+const cueRows = computed(() => selectedRows.value.filter((r) => shownCue(r)))
+const noteRows = computed(() => selectedRows.value.filter((r) => r.action !== 'remove' && r.text))
+const bothCount = computed(() => selectedRows.value.filter((r) => shownCue(r) || (r.action !== 'remove' && r.text)).length)
+
+function removeCues() {
+  for (const row of cueRows.value) {
+    if (row.cue.current !== null) setCue(row, '')
+    else revertPart(row, 'cue')
   }
 }
 
-// --- Fill the selected rows from a template ---
+function removeNotes() {
+  for (const row of noteRows.value) {
+    if (row.current !== null) setNote(row, '')
+    else revertPart(row, 'note')
+  }
+}
 
-const fill = useToolSettings('note-editor', DEFAULT_FILL)
+// what: 'cues' | 'notes' | 'both'
+function removeSelected(what) {
+  if (what !== 'cues') removeNotes()
+  if (what !== 'notes') removeCues()
+  removeOpen.value = false
+}
+
+// --- Fill the notes of the selected rows from a template ---
+
+const fill = useToolSettings('section-editor', DEFAULT_FILL)
 const fillOpen = ref(false)
 const fillErrorList = computed(() => fillErrors(fill))
-const fillPlan = computed(() => buildFill(selectedRows.value, fill, snapshot.value?.cues))
+const fillPlan = computed(() => buildFill(selectedRows.value, fill))
 const fillPreview = computed(() => {
   const texts = fillPlan.value.map((f) => f.text)
   return texts.length > 4 ? `${texts.slice(0, 3).join(', ')}, ... ${texts.at(-1)}` : texts.join(', ')
@@ -276,11 +346,8 @@ const EXISTING_OPTIONS = [
   { value: 'skip', label: 'Skip', title: 'Keep notes that already have text; they do not take a number' },
 ]
 
-watch(() => selectedRows.value.length, (n) => {
-  if (!n) fillOpen.value = false
-})
-
 function openFill() {
+  closePopups()
   fillOpen.value = true
   nextTick(() => document.querySelector('.fill-template input')?.focus())
 }
@@ -292,11 +359,43 @@ function insertToken(token) {
 
 function applyFill() {
   if (fillErrorList.value.length || !fillPlan.value.length) return
-  for (const { row, text } of fillPlan.value) setDraft(row, text)
+  for (const { row, text } of fillPlan.value) setNote(row, text)
   fillOpen.value = false
 }
 
-// --- Find (the filter text) and replace, in the selected rows or else in all filtered rows ---
+// --- Fill the cues of the selected rows with numbers ---
+
+const cueFill = useToolSettings('section-editor-cues', DEFAULT_CUE_FILL)
+const cueFillOpen = ref(false)
+const cuePlan = computed(() => buildCueFill(selectedRows.value, list.value.rows, cueFill))
+const previousLabel = computed(() => {
+  const prev = cuePlan.value.previous
+  return prev ? `After tag ${prev.text} at ${tc(prev.seconds)}` : ''
+})
+const canFillCues = computed(() => !cuePlan.value.errors.length && cuePlan.value.items.length > 0)
+
+function openCueFill() {
+  closePopups()
+  cueFillOpen.value = true
+}
+
+function applyCueFill() {
+  if (!canFillCues.value) return
+  for (const { row, text } of cuePlan.value.items) setCue(row, text)
+  cueFillOpen.value = false
+}
+
+function closePopups() {
+  fillOpen.value = false
+  cueFillOpen.value = false
+  removeOpen.value = false
+}
+
+watch(() => selectedRows.value.length, (n) => {
+  if (!n) closePopups()
+})
+
+// --- Find (the filter text) and replace in notes, in the selected rows or else in all filtered rows ---
 
 const replaceOpen = ref(false)
 const replacement = ref('')
@@ -304,43 +403,86 @@ const replaceScope = computed(() => (selectedRows.value.length ? selectedRows.va
 const replacePlan = computed(() => buildReplace(replaceScope.value, filter.value, replacement.value))
 
 function applyReplace() {
-  for (const { row, text } of replacePlan.value) setDraft(row, text)
+  for (const { row, text } of replacePlan.value) setNote(row, text)
 }
 
 // --- Inline editing: Enter or leaving the cell saves, Tab / Shift+Tab move to the next / previous
-// row, Esc cancels, an empty text removes the note ---
+// row in the same column, Esc cancels, an empty text removes the note / cue ---
 
-const editingKey = ref(null)
+const editing = ref(null) // { key, part: 'note' | 'cue' }
 const editText = ref('')
+const editInvalid = computed(() => {
+  if (editing.value?.part !== 'cue') return false
+  const text = normalizeCue(editText.value)
+  return text !== '' && !isValidCue(text)
+})
 
-function startEdit(row) {
-  editingKey.value = row.key
-  editText.value = row.text
+const isEditing = (row, part) => editing.value?.key === row.key && editing.value?.part === part
+const canEdit = (row, part) => part === 'note' || row.cue.editable
+
+function startEdit(row, part) {
+  if (!canEdit(row, part)) return
+  editing.value = { key: row.key, part }
+  editText.value = part === 'note' ? row.text : shownCue(row)
   nextTick(() => {
-    const input = document.querySelector('.note-input')
+    const input = document.querySelector(part === 'note' ? '.note-input' : '.cue-input')
     input?.focus()
     input?.select()
   })
 }
 
-function commitEdit(row) {
-  if (editingKey.value !== row.key) return
-  setDraft(row, editText.value)
-  editingKey.value = null
+function commitEdit(row, part) {
+  if (!isEditing(row, part) || editInvalid.value) return
+  if (part === 'note') setNote(row, editText.value)
+  else setCue(row, editText.value)
+  editing.value = null
 }
 
 function cancelEdit() {
-  editingKey.value = null
+  editing.value = null
 }
 
-function editNext(row, step) {
-  commitEdit(row)
+// An invalid cue cannot be saved: leaving the cell drops it.
+function onEditBlur(row, part) {
+  if (editInvalid.value) cancelEdit()
+  else commitEdit(row, part)
+}
+
+function editNext(row, part, step) {
+  if (editInvalid.value) return
+  commitEdit(row, part)
   const rows = visibleRows.value
-  const next = rows[rows.findIndex((r) => r.key === row.key) + step]
-  if (next) startEdit(next)
+  for (let i = rows.findIndex((r) => r.key === row.key) + step; i >= 0 && i < rows.length; i += step) {
+    if (canEdit(rows[i], part)) {
+      startEdit(rows[i], part)
+      return
+    }
+  }
 }
 
-// --- Go to a note: moves the Designer playhead, so only on an explicit action ---
+// --- Esc: closes the open popover or menu, else clears the selection. Only reaches the plugin in
+// a browser, inside Designer the buttons do the same ---
+
+function onKeydown(event) {
+  if (event.key !== 'Escape' || event.defaultPrevented) return
+  if (editing.value) return
+  if (removeOpen.value || fillOpen.value || cueFillOpen.value) closePopups()
+  else if (selectedRows.value.length) clearSelection()
+  else return
+  event.preventDefault()
+}
+
+onActivated(() => window.addEventListener('keydown', onKeydown))
+onDeactivated(() => {
+  window.removeEventListener('keydown', onKeydown)
+  endDrag()
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  endDrag()
+})
+
+// --- Go to a row: moves the Designer playhead, so only on an explicit action ---
 
 async function goTo(row) {
   if (!isGuiTrack.value) return
@@ -354,40 +496,74 @@ async function goTo(row) {
 const fps = computed(() => snapshot.value?.fps ?? 30)
 const tc = (seconds) => formatTimecode(seconds, fps.value)
 
-// --- Apply ---
+// --- Changes column ---
 
-const ACTION_LABELS = { new: 'New', change: 'Change', remove: 'Remove', conflict: 'Conflict' }
+const ACTION_LABELS = { new: 'new', change: 'change', remove: 'remove', conflict: 'conflict' }
 
-const canApply = computed(() => !!snapshot.value?.track && toWrite.value > 0 && !applying.value && !loading.value)
+function badges(row) {
+  const out = []
+  for (const [part, p] of [['Cue', row.cue], ['Note', row]]) {
+    if (!ACTION_LABELS[p.action]) continue
+    const title = p.action === 'conflict'
+      ? `${part} changed in Designer to: ${p.current ?? '(none)'}`
+      : `${part} ${ACTION_LABELS[p.action]}`
+    out.push({ part, action: p.action, label: ACTION_LABELS[p.action], title })
+  }
+  return out
+}
+
+function statusParts(c) {
+  return [['new', c.create], ['change', c.change], ['remove', c.remove]].filter(([, n]) => n)
+}
+
+// --- Apply: cues first, then notes, each in chunks ---
+
+const canApply = computed(() =>
+  !!snapshot.value?.track && counts.value.toWrite > 0 && !counts.value.invalidCues && !applying.value && !loading.value,
+)
+
+function ops(l) {
+  return { cues: buildCueOps(l), notes: buildNoteOps(l) }
+}
 
 async function apply() {
   applying.value = true
-  const shown = JSON.stringify(buildOps(list.value))
+  const shown = JSON.stringify(ops(list.value))
+  const done = []
   try {
-    // Re-read the track right before writing: notes may have changed in Designer since.
+    // Re-read the track right before writing: cues and notes may have changed in Designer since.
     const fresh = await refresh()
-    const ops = buildOps(buildNoteList(fresh, draft.value))
-    if (JSON.stringify(ops) !== shown) {
-      showToast('Notes changed in Designer. Check the list and press again', 'error')
+    const freshList = buildSectionList(fresh, draft.value)
+    const next = ops(freshList)
+    if (JSON.stringify(next) !== shown || summarize(freshList).invalidCues) {
+      showToast('The track changed in Designer. Check the list and press again', 'error')
       return
     }
-    const result = await writeNotes(fresh.track.path, ops)
-    await refresh().catch(() => {})
-    const parts = [result.set && `written: ${result.set}`, result.removed && `removed: ${result.removed}`].filter(Boolean)
-    showToast(`Notes ${parts.join(', ')}. Undo with Ctrl+Z in Designer`)
+    const path = fresh.track.path
+    if (next.cues.length) {
+      const r = await writeCues(path, next.cues)
+      done.push(`Cues ${[r.set && `written: ${r.set}`, r.removed && `removed: ${r.removed}`].filter(Boolean).join(', ')}`)
+    }
+    if (next.notes.length) {
+      const r = await writeNotes(path, next.notes)
+      done.push(`Notes ${[r.set && `written: ${r.set}`, r.removed && `removed: ${r.removed}`].filter(Boolean).join(', ')}`)
+    }
+    showToast(`${done.join('. ')}. Undo with Ctrl+Z in Designer`)
   } catch (e) {
-    showToast(e.message, 'error', 6000)
+    // What was written stays written; the refresh below drops it from the draft.
+    showToast(done.length ? `${done.join('. ')}. Then failed: ${e.message}` : e.message, 'error', 6000)
   } finally {
+    await refresh().catch(() => {})
     applying.value = false
   }
 }
 </script>
 
 <template>
-  <div class="note-editor">
+  <div class="section-editor">
     <div class="toolbar">
       <div class="filter">
-        <TextField v-model="filter" clearable :placeholder="replaceOpen ? 'Find' : 'Filter notes'" :aria-label="replaceOpen ? 'Find' : 'Filter notes'" />
+        <TextField v-model="filter" clearable :placeholder="replaceOpen ? 'Find in notes' : 'Filter cues and notes'" :aria-label="replaceOpen ? 'Find' : 'Filter'" />
       </div>
       <button
         type="button"
@@ -414,6 +590,7 @@ async function apply() {
           Replace all ({{ replacePlan.length }})
         </button>
       </template>
+      <span class="select-label">Select:</span>
       <button
         type="button"
         class="ghost icon-text"
@@ -425,11 +602,22 @@ async function apply() {
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18 M7 7v10 M17 7v10" /></svg>
         <span class="btn-label">From timeline</span>
       </button>
-      <span v-if="snapshot?.track" class="count">{{ counts.notes }} notes</span>
+      <button
+        type="button"
+        class="ghost icon-text"
+        :disabled="!isGuiTrack"
+        :title="isGuiTrack ? 'Select from the section under the playhead to the end of the track' : GUI_ONLY"
+        aria-label="Select from playhead"
+        @click="selectFromPlayhead"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18 M7 3h10l-5 5z" /></svg>
+        <span class="btn-label">From playhead</span>
+      </button>
+      <span v-if="snapshot?.track" class="count">{{ counts.cues }} cues, {{ counts.notes }} notes</span>
     </div>
 
     <div ref="tableWrap" class="table-wrap scrollable" :class="{ 'has-bar': selectedRows.length }">
-      <table v-if="visibleRows.length" class="note-table">
+      <table v-if="visibleRows.length" class="section-table">
         <thead>
           <tr>
             <th class="check">
@@ -443,13 +631,14 @@ async function apply() {
             </th>
             <th class="num"><span class="label-long">Section</span><span class="label-short" title="Section">#</span></th>
             <th class="col-time">Time</th>
+            <th class="col-cue">Cue</th>
             <th>Note</th>
-            <th class="col-action">Action</th>
+            <th class="col-changes"><span class="label-long">Changes</span><span class="label-short" title="Changes">Chg</span></th>
             <th class="col-tools"><span class="sr-only">Row actions</span></th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="row in visibleRows" :key="row.key" :data-key="row.key" :class="[row.action, { selected: selected[row.key] }]">
+          <tr v-for="row in visibleRows" :key="row.key" :data-key="row.key" :class="{ selected: selected[row.key] }">
             <td class="check" @pointerdown="onCheckDown(row, $event)">
               <CheckBox
                 :model-value="!!selected[row.key]"
@@ -462,45 +651,77 @@ async function apply() {
             <td class="meta time" :title="isGuiTrack ? 'Double-click to move the playhead here' : ''" @dblclick="goTo(row)">
               {{ tc(row.seconds) }}
             </td>
-            <td class="note">
+            <td class="cell cue">
               <input
-                v-if="editingKey === row.key"
+                v-if="isEditing(row, 'cue')"
                 v-model="editText"
-                class="note-input"
+                class="cell-input cue-input"
+                :class="{ invalid: editInvalid }"
+                :maxlength="CUE_MAX_LENGTH"
+                :aria-invalid="editInvalid"
+                :title="editInvalid ? 'X, X.Y or X.Y.Z, up to 11 characters' : ''"
+                aria-label="Cue"
+                spellcheck="false"
+                autocomplete="off"
+                @keydown.enter.prevent="commitEdit(row, 'cue')"
+                @keydown.esc.prevent="cancelEdit"
+                @keydown.tab.exact.prevent="editNext(row, 'cue', 1)"
+                @keydown.shift.tab.prevent="editNext(row, 'cue', -1)"
+                @blur="onEditBlur(row, 'cue')"
+              />
+              <span v-else-if="!row.cue.editable" class="na" title="Cues go on section starts">-</span>
+              <button
+                v-else
+                type="button"
+                class="cell-value cue-value"
+                :class="{
+                  edited: row.cue.edited,
+                  placeholder: !row.cue.text && row.cue.action !== 'remove',
+                  removed: row.cue.action === 'remove',
+                  error: row.cue.invalid,
+                  duplicate: row.cue.duplicate,
+                }"
+                :title="row.cue.duplicate ? 'This number is used more than once on the track' : row.cue.text ? '' : 'Click to add a cue'"
+                @click="startEdit(row, 'cue')"
+              >
+                <template v-if="row.cue.action === 'remove'">{{ row.cue.current }}</template>
+                <template v-else>{{ row.cue.text || '+ add cue' }}</template>
+              </button>
+            </td>
+            <td class="cell">
+              <input
+                v-if="isEditing(row, 'note')"
+                v-model="editText"
+                class="cell-input note-input"
                 aria-label="Note"
                 spellcheck="false"
                 autocomplete="off"
-                @keydown.enter.prevent="commitEdit(row)"
+                @keydown.enter.prevent="commitEdit(row, 'note')"
                 @keydown.esc.prevent="cancelEdit"
-                @keydown.tab.exact.prevent="editNext(row, 1)"
-                @keydown.shift.tab.prevent="editNext(row, -1)"
-                @blur="commitEdit(row)"
+                @keydown.tab.exact.prevent="editNext(row, 'note', 1)"
+                @keydown.shift.tab.prevent="editNext(row, 'note', -1)"
+                @blur="onEditBlur(row, 'note')"
               />
               <button
                 v-else
                 type="button"
-                class="note-value"
-                :class="{ edited: row.edited, placeholder: !row.text }"
+                class="cell-value note-value"
+                :class="{ edited: row.edited, placeholder: !row.text && row.action !== 'remove', removed: row.action === 'remove' }"
                 :title="row.text || 'Click to add a note'"
-                @click="startEdit(row)"
+                @click="startEdit(row, 'note')"
               >
                 <template v-if="row.action === 'remove'">{{ row.current }}</template>
                 <template v-else>{{ row.text || '+ add note' }}</template>
               </button>
             </td>
-            <td>
-              <span
-                v-if="ACTION_LABELS[row.action]"
-                class="badge"
-                :class="row.action"
-                :title="row.action === 'conflict' ? `Changed in Designer to: ${row.current ?? '(no note)'}` : ''"
-              >
-                {{ ACTION_LABELS[row.action] }}
+            <td class="changes">
+              <span v-for="b in badges(row)" :key="b.part" class="badge" :class="b.action" :title="b.title">
+                {{ b.part }}<span class="badge-action">{{ b.label }}</span>
               </span>
             </td>
             <td class="tools">
               <button
-                v-if="row.action === 'conflict'"
+                v-if="hasConflict(row)"
                 type="button"
                 class="icon-btn"
                 title="Keep my text and write it over the Designer one"
@@ -510,24 +731,14 @@ async function apply() {
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10" /></svg>
               </button>
               <button
-                v-if="row.edited"
+                v-if="isEdited(row)"
                 type="button"
                 class="icon-btn"
-                :title="row.action === 'conflict' ? 'Take the Designer text' : 'Revert to the Designer text'"
-                aria-label="Revert"
-                @click="revert(row)"
+                :title="hasConflict(row) ? 'Take the Designer values' : 'Revert to the Designer values'"
+                aria-label="Revert the row"
+                @click="revertRow(row)"
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.34-5.66 M4 4v5h5" /></svg>
-              </button>
-              <button
-                v-else-if="row.current !== null"
-                type="button"
-                class="icon-btn danger hover-only"
-                title="Remove the note"
-                aria-label="Remove the note"
-                @click="removeNote(row)"
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12 M18 6L6 18" /></svg>
               </button>
               <button
                 type="button"
@@ -547,8 +758,8 @@ async function apply() {
       <div v-else class="empty-state">
         <template v-if="!snapshot">No track data</template>
         <template v-else-if="list.errors.length">{{ list.errors[0] }}</template>
-        <template v-else-if="filter.trim()">No notes match the filter</template>
-        <template v-else>No notes or sections on this track</template>
+        <template v-else-if="filter.trim()">No cues or notes match the filter</template>
+        <template v-else>No sections, cues or notes on this track</template>
       </div>
     </div>
 
@@ -557,21 +768,79 @@ async function apply() {
       <span class="sel-count">{{ selectedRows.length }}</span>
       <span class="sel-label">selected</span>
       <span class="bar-sep" />
-      <button type="button" class="bar-btn" :class="{ active: fillOpen }" title="Fill the selected rows from a template" @click="fillOpen ? (fillOpen = false) : openFill()">
+      <button type="button" class="bar-btn" :class="{ active: cueFillOpen }" title="Fill the cues of the selected rows with numbers" @click="cueFillOpen ? (cueFillOpen = false) : openCueFill()">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4L7 20 M17 4l-2 16 M4 9h16 M3 15h16" /></svg>
+        <span>Fill cues</span>
+      </button>
+      <button type="button" class="bar-btn" :class="{ active: fillOpen }" title="Fill the notes of the selected rows from a template" @click="fillOpen ? (fillOpen = false) : openFill()">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z M13 7l4 4" /></svg>
-        <span class="btn-label">Fill</span>
+        <span>Fill notes</span>
       </button>
-      <button type="button" class="bar-btn danger" title="Remove the notes of the selected rows" @click="removeSelected">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12 M18 6L6 18" /></svg>
-        <span class="btn-label">Remove</span>
-      </button>
+      <div class="menu-anchor">
+        <button
+          type="button"
+          class="bar-btn"
+          :class="{ active: removeOpen }"
+          aria-haspopup="menu"
+          :aria-expanded="removeOpen"
+          aria-label="Remove"
+          title="Remove cues, notes or both from the selected rows"
+          @click="removeOpen ? (removeOpen = false) : (closePopups(), (removeOpen = true))"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16 M10 7V4h4v3 M6 7l1 13h10l1-13 M10 11v5 M14 11v5" /></svg>
+          <span class="btn-label">Remove</span>
+          <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6" /></svg>
+        </button>
+        <div v-if="removeOpen" class="menu" role="menu" aria-label="Remove from the selected rows">
+          <div class="menu-title">Remove from {{ selectedRows.length }} {{ selectedRows.length === 1 ? 'row' : 'rows' }}</div>
+          <button type="button" role="menuitem" class="menu-item" :disabled="!cueRows.length" @click="removeSelected('cues')">
+            <span>Cues only</span><span class="menu-count">{{ cueRows.length }}</span>
+          </button>
+          <button type="button" role="menuitem" class="menu-item" :disabled="!noteRows.length" @click="removeSelected('notes')">
+            <span>Notes only</span><span class="menu-count">{{ noteRows.length }}</span>
+          </button>
+          <div class="menu-sep" />
+          <button type="button" role="menuitem" class="menu-item danger" :disabled="!bothCount" @click="removeSelected('both')">
+            <span>Cues and notes</span><span class="menu-count">{{ bothCount }}</span>
+          </button>
+          <div class="menu-hint">Goes to the draft, then Apply</div>
+        </div>
+      </div>
       <span class="bar-sep" />
-      <button type="button" class="link-btn" @click="clearSelection">Clear</button>
+      <button type="button" class="link-btn deselect-text" title="Clear the selection, the rows stay as they are (Esc)" @click="clearSelection">Deselect</button>
+      <button type="button" class="icon-btn deselect-icon" aria-label="Deselect" title="Clear the selection, the rows stay as they are (Esc)" @click="clearSelection">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12 M18 6L6 18" /></svg>
+      </button>
+    </div>
+    <!-- Clicking anywhere outside the open menu closes it. -->
+    <div v-if="removeOpen" class="menu-backdrop" @pointerdown="removeOpen = false" />
+
+    <div v-if="cueFillOpen" class="pop cue-pop" role="dialog" aria-label="Fill cues">
+      <div class="pop-head">
+        <button type="button" class="icon-btn pop-back" aria-label="Back" title="Back to the list" @click="cueFillOpen = false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>
+        </button>
+        <span class="pop-title">Fill cues</span>
+        <span class="pop-tag">{{ selectedRows.length }} {{ selectedRows.length === 1 ? 'row' : 'rows' }}</span>
+        <button type="button" class="icon-btn pop-close" aria-label="Close" title="Close (Esc)" @click="cueFillOpen = false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12 M18 6L6 18" /></svg>
+        </button>
+      </div>
+      <div class="pop-scroll scrollable">
+        <CueFillForm :settings="cueFill" :plan="cuePlan" :previous-label="previousLabel" />
+      </div>
+      <div class="pop-foot">
+        <span class="pop-hint">Goes to the draft, then Apply</span>
+        <button type="button" class="btn-secondary" @click="cueFillOpen = false">Cancel</button>
+        <button type="button" class="btn-primary" :disabled="!canFillCues" @click="applyCueFill">
+          Fill ({{ cuePlan.items.length }})
+        </button>
+      </div>
     </div>
 
-    <div v-if="fillOpen" class="fill-pop" role="dialog" aria-label="Fill from a template" @keydown.esc.stop="fillOpen = false">
+    <div v-if="fillOpen" class="pop fill-pop" role="dialog" aria-label="Fill notes">
       <div class="pop-head">
-        <span class="pop-title">Fill</span>
+        <span class="pop-title">Fill notes</span>
         <span class="pop-tag">{{ selectedRows.length }} {{ selectedRows.length === 1 ? 'row' : 'rows' }}</span>
         <button type="button" class="icon-btn pop-close" aria-label="Close" title="Close (Esc)" @click="fillOpen = false">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12 M18 6L6 18" /></svg>
@@ -619,24 +888,34 @@ async function apply() {
       <div class="status">
         <span v-if="list.errors.length" class="status-error" :title="list.errors[0]">{{ list.errors[0] }}</span>
         <template v-else-if="hasDraft">
-          <span>New: <b>{{ counts.create }}</b></span>
-          <span>Change: <b>{{ counts.change }}</b></span>
-          <span>Remove: <b>{{ counts.remove }}</b></span>
-          <span v-if="counts.conflict" class="status-error" title="Changed in Designer while edited: not written">Conflicts: {{ counts.conflict }}</span>
+          <span v-if="statusParts(counts.cue).length">
+            Cues:
+            <template v-for="([label, n], i) in statusParts(counts.cue)" :key="label">{{ i ? ', ' : '' }}{{ label }} <b>{{ n }}</b></template>
+          </span>
+          <span v-if="statusParts(counts.cue).length && statusParts(counts.note).length" class="status-sep" />
+          <span v-if="statusParts(counts.note).length">
+            Notes:
+            <template v-for="([label, n], i) in statusParts(counts.note)" :key="label">{{ i ? ', ' : '' }}{{ label }} <b>{{ n }}</b></template>
+          </span>
+          <span v-if="counts.cue.conflict + counts.note.conflict" class="status-error" title="Changed in Designer while edited: not written">
+            Conflicts: {{ counts.cue.conflict + counts.note.conflict }}
+          </span>
+          <span v-if="counts.invalidCues" class="status-error" title="Cue format: X, X.Y or X.Y.Z, up to 11 characters">Bad cues: {{ counts.invalidCues }}</span>
+          <span v-if="counts.duplicateCues" class="status-warn" title="The same cue number more than once on the track">Duplicates: {{ counts.duplicateCues }}</span>
         </template>
-        <span v-else class="status-note">Click a note to edit it, Tab moves to the next one</span>
+        <span v-else class="status-note">Click a cue or note to edit it, Tab moves to the next one</span>
         <button v-if="hasDraft" type="button" class="link-btn" title="Drop all unsaved edits" @click="discard">Discard</button>
       </div>
       <button type="button" class="btn-primary" :disabled="!canApply" @click="apply">
-        {{ applying ? 'Writing...' : toWrite ? `Apply (${toWrite})` : 'Apply' }}
+        {{ applying ? 'Writing...' : counts.toWrite ? `Apply (${counts.toWrite})` : 'Apply' }}
       </button>
     </footer>
   </div>
 </template>
 
 <style scoped>
-.note-editor {
-  container: notes / inline-size;
+.section-editor {
+  container: sections / inline-size;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -646,12 +925,18 @@ async function apply() {
 .toolbar {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   padding: 12px 16px 8px;
 }
 .filter {
-  flex: 0 1 280px;
+  flex: 0 1 260px;
   min-width: 0;
+}
+.select-label {
+  flex: none;
+  margin-left: 6px;
+  color: #888888;
+  font-size: 11px;
 }
 .count {
   margin-left: auto;
@@ -697,6 +982,7 @@ async function apply() {
 }
 .ghost svg,
 .bar-btn svg {
+  flex: none;
   width: 14px;
   height: 14px;
   fill: none;
@@ -704,6 +990,11 @@ async function apply() {
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+.bar-btn svg.chevron {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2;
 }
 .table-wrap {
   flex: 1;
@@ -716,14 +1007,14 @@ async function apply() {
   padding-bottom: 64px;
 }
 /* Fixed layout: widths come from the header, so editing a cell never moves the columns. */
-.note-table {
+.section-table {
   width: 100%;
   table-layout: fixed;
   border-collapse: collapse;
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.note-table th {
+.section-table th {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -737,27 +1028,27 @@ async function apply() {
   padding: 6px 10px;
   border-bottom: 1px solid #2e2e2e;
 }
-.note-table td {
+.section-table td {
   height: 32px;
   padding: 0 10px;
   border-bottom: 1px solid #222222;
   white-space: nowrap;
 }
-.note-table tbody tr {
+.section-table tbody tr {
   transition: background 0.15s ease;
 }
-.note-table tbody tr:hover {
+.section-table tbody tr:hover {
   background: #242424;
 }
-.note-table tbody tr.selected {
+.section-table tbody tr.selected {
   background: rgba(10, 132, 255, 0.1);
 }
-.note-table .check {
+.section-table .check {
   width: 36px;
   padding: 0 4px 0 10px;
 }
 /* The whole cell starts a drag selection, not only the 16px box. */
-.note-table td.check {
+.section-table td.check {
   cursor: pointer;
   user-select: none;
 }
@@ -769,13 +1060,16 @@ async function apply() {
   color: #9c9c9c;
 }
 .col-time {
+  width: 104px;
+}
+.col-cue {
   width: 110px;
 }
-.col-action {
-  width: 92px;
+.col-changes {
+  width: 170px;
 }
 .col-tools {
-  width: 76px;
+  width: 56px;
 }
 .meta {
   color: #9c9c9c;
@@ -784,10 +1078,13 @@ async function apply() {
   cursor: default;
   user-select: none;
 }
-.note-table .note {
+.section-table .cell {
   overflow: hidden;
 }
-.note-value {
+.na {
+  color: #555555;
+}
+.cell-value {
   display: block;
   width: calc(100% + 7px);
   height: 24px;
@@ -806,26 +1103,36 @@ async function apply() {
   cursor: text;
   transition: all 0.2s ease;
 }
-.note-value:hover {
+.cue-value {
+  font-weight: 600;
+}
+.cell-value:hover {
   border-color: #3a3a3a;
   background: #181818;
 }
-.note-value:focus-visible {
+.cell-value:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px #0a84ff;
 }
-.note-value.placeholder {
+.cell-value.placeholder {
   color: #888888;
   font-weight: 400;
 }
-.note-value.edited {
+.cell-value.edited {
   color: #ffd60a;
 }
-tr.remove .note-value {
+.cell-value.removed {
   color: #888888;
   text-decoration: line-through;
 }
-.note-input {
+.cell-value.duplicate {
+  text-decoration: underline dashed #ffd60a;
+  text-underline-offset: 3px;
+}
+.cell-value.error {
+  color: #ef4444;
+}
+.cell-input {
   width: calc(100% + 7px);
   height: 24px;
   margin-left: -7px;
@@ -838,24 +1145,36 @@ tr.remove .note-value {
   font-weight: 500;
   box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.3);
 }
-.note-input:focus {
+.cell-input:focus {
   outline: none;
+}
+.cell-input.invalid {
+  border-color: #ef4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.25);
+}
+.changes {
+  overflow: hidden;
 }
 .badge {
   display: inline-block;
-  padding: 2px 7px;
+  margin-right: 4px;
+  padding: 2px 6px;
+  border: 1px solid transparent;
   border-radius: 4px;
   font-size: 10px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.3px;
 }
+.badge-action {
+  margin-left: 4px;
+}
 .badge.new {
   background: rgba(10, 132, 255, 0.15);
   color: #0a84ff;
 }
 .badge.change {
-  border: 1px solid rgba(255, 214, 10, 0.55);
+  border-color: rgba(255, 214, 10, 0.55);
   color: #ffd60a;
 }
 .badge.remove {
@@ -863,7 +1182,7 @@ tr.remove .note-value {
   color: #aeaeae;
 }
 .badge.conflict {
-  border: 1px solid #ef4444;
+  border-color: #ef4444;
   color: #ef4444;
   cursor: help;
 }
@@ -888,9 +1207,6 @@ tr.remove .note-value {
   background: #333333;
   color: #ffffff;
 }
-.icon-btn.danger:hover {
-  color: #ef4444;
-}
 .icon-btn:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px #0a84ff;
@@ -908,7 +1224,7 @@ tr.remove .note-value {
   stroke-linejoin: round;
   stroke-linecap: round;
 }
-/* Remove and Go show on the hovered or focused row only, so the list stays calm. */
+/* Go shows on the hovered or focused row only, so the list stays calm. */
 .icon-btn.hover-only {
   opacity: 0;
 }
@@ -929,7 +1245,6 @@ tr:hover .icon-btn.hover-only:disabled {
   overflow: hidden;
   clip: rect(0 0 0 0);
 }
-/* Not .empty: that is a row action class. */
 .empty-state {
   display: grid;
   place-items: center;
@@ -945,7 +1260,7 @@ tr:hover .icon-btn.hover-only:disabled {
   position: absolute;
   left: 50%;
   bottom: 64px;
-  z-index: 2;
+  z-index: 4;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
@@ -981,6 +1296,7 @@ tr:hover .icon-btn.hover-only:disabled {
   background: #3a3a3a;
 }
 .bar-btn {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -992,6 +1308,7 @@ tr:hover .icon-btn.hover-only:disabled {
   color: #d4d4d4;
   font: inherit;
   font-size: 12px;
+  white-space: nowrap;
   cursor: pointer;
   transition: all 0.2s ease;
 }
@@ -1005,30 +1322,119 @@ tr:hover .icon-btn.hover-only:disabled {
   background: rgba(10, 132, 255, 0.15);
   color: #ffffff;
 }
-.bar-btn.danger:hover {
-  border-color: #ef4444;
-  color: #ef4444;
-}
 .bar-btn:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px #0a84ff;
 }
+.deselect-icon {
+  display: none;
+}
 
-/* --- Fill popover: above the selection bar, glowing frame of floating windows --- */
-.fill-pop {
+/* --- Remove menu: opens upwards from its button --- */
+.menu-anchor {
+  position: relative;
+  display: flex;
+}
+.menu {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 14px);
+  z-index: 5;
+  transform: translateX(-50%);
+  width: 230px;
+  padding: 6px;
+  background: #1e1e1e;
+  border: 1px solid #3a3a3a;
+  border-radius: 6px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+.menu-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+}
+.menu-title {
+  padding: 4px 8px 6px;
+  color: #888888;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: #f2f2f2;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.menu-item > :first-child {
+  flex: 1;
+}
+.menu-item:hover:not(:disabled) {
+  background: #2a2a2a;
+  color: #ffffff;
+}
+.menu-item:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #0a84ff;
+}
+.menu-item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.menu-item.danger {
+  color: #ef4444;
+}
+.menu-count {
+  color: #9c9c9c;
+  font-variant-numeric: tabular-nums;
+}
+.menu-sep {
+  height: 1px;
+  margin: 6px 0;
+  background: #2a2a2a;
+}
+.menu-hint {
+  padding: 6px 8px 2px;
+  color: #888888;
+  font-size: 11px;
+}
+
+/* --- Popovers above the selection bar, glowing frame of floating windows --- */
+.pop {
   position: absolute;
   left: 50%;
   bottom: 116px;
-  z-index: 3;
+  z-index: 5;
   transform: translateX(-50%);
-  width: min(320px, calc(100% - 24px));
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100% - 128px);
   background: #1e1e1e;
   border: 1px solid rgba(10, 132, 255, 0.55);
   border-radius: 6px;
   box-shadow: 0 0 0 1px rgba(10, 132, 255, 0.12), 0 0 14px rgba(10, 132, 255, 0.22), 0 10px 28px rgba(0, 0, 0, 0.55);
   overflow: hidden;
 }
+.fill-pop {
+  width: min(320px, calc(100% - 24px));
+}
+.cue-pop {
+  width: min(380px, calc(100% - 24px));
+}
 .pop-head {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1052,6 +1458,15 @@ tr:hover .icon-btn.hover-only:disabled {
 }
 .pop-close {
   margin-left: auto;
+}
+.pop-back {
+  display: none;
+  margin: 0 -2px 0 -4px;
+}
+.pop-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 .pop-body {
   display: flex;
@@ -1113,12 +1528,14 @@ tr:hover .icon-btn.hover-only:disabled {
   color: #ef4444;
 }
 .pop-foot {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
   background: #1a1a1a;
   border-top: 1px solid #2a2a2a;
+  white-space: nowrap;
 }
 .pop-hint {
   min-width: 0;
@@ -1164,6 +1581,7 @@ tr:hover .icon-btn.hover-only:disabled {
 }
 .status {
   display: flex;
+  align-items: center;
   gap: 14px;
   min-width: 0;
   overflow: hidden;
@@ -1175,10 +1593,19 @@ tr:hover .icon-btn.hover-only:disabled {
 .status b {
   color: #ffffff;
 }
+.status-sep {
+  flex: none;
+  width: 1px;
+  height: 14px;
+  background: #333333;
+}
 .status-error {
   color: #ef4444;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.status-warn {
+  color: #ffd60a;
 }
 .status-note {
   color: #888888;
@@ -1193,6 +1620,7 @@ tr:hover .icon-btn.hover-only:disabled {
   border-radius: 4px;
   color: #d4d4d4;
   font: inherit;
+  font-size: 12px;
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
@@ -1215,6 +1643,7 @@ tr:hover .icon-btn.hover-only:disabled {
   border: none;
   border-radius: 6px;
   padding: 8px 16px;
+  white-space: nowrap;
   cursor: pointer;
   transition: background 0.2s ease;
 }
@@ -1245,16 +1674,41 @@ tr:hover .icon-btn.hover-only:disabled {
   background: #555555;
 }
 
-/* Narrow window: compact columns leave the note at least ~180px. */
-@container notes (max-width: 600px) {
+/* Medium width: the toolbar keeps only icons for Replace and the selection buttons. */
+@container sections (max-width: 820px) {
+  .icon-text .btn-label,
+  .select-label {
+    display: none;
+  }
+  .col-changes {
+    width: 120px;
+  }
+  /* Changes badges show the part only; the colour tells the action, the title the full text. */
+  .badge-action {
+    display: none;
+  }
+}
+
+/* Narrow window (down to 560x420): compact columns, icon buttons, Fill cues as a full sheet. */
+@container sections (max-width: 600px) {
   .toolbar {
+    gap: 8px;
     padding: 8px 12px;
   }
   .table-wrap {
     padding: 0 8px 8px;
   }
+  .section-table th,
+  .section-table td {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
+  .section-table .check {
+    width: 30px;
+    padding: 0 2px 0 8px;
+  }
   .num {
-    width: 40px;
+    width: 30px;
   }
   .label-long {
     display: none;
@@ -1262,19 +1716,59 @@ tr:hover .icon-btn.hover-only:disabled {
   .label-short {
     display: inline;
   }
-  /* Toolbar and bar buttons keep only their icons (they have aria-labels / titles). */
-  .icon-text .btn-label,
-  .sel-label {
+  .col-time {
+    width: 84px;
+  }
+  .col-cue {
+    width: 60px;
+  }
+  .col-changes {
+    width: 64px;
+  }
+  .col-tools {
+    width: 48px;
+  }
+  .badge {
+    margin-right: 2px;
+    padding: 2px 4px;
+  }
+  .sel-bar {
+    gap: 6px;
+    padding: 0 8px;
+  }
+  .sel-label,
+  .bar-btn .btn-label,
+  .deselect-text {
     display: none;
   }
-  .toolbar {
-    gap: 8px;
+  .deselect-icon {
+    display: inline-grid;
   }
-  .col-time {
-    width: 92px;
+  .bar-btn {
+    padding: 0 8px;
   }
-  .col-action {
-    width: 80px;
+  /* Fill cues: full width under the track bar, above the action bar. */
+  .cue-pop {
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 52px;
+    width: auto;
+    max-height: none;
+    transform: none;
+    border: none;
+    border-bottom: 1px solid #2a2a2a;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .cue-pop .pop-back {
+    display: inline-grid;
+  }
+  .cue-pop .pop-close {
+    display: none;
+  }
+  .cue-pop .pop-tag {
+    margin-right: auto;
   }
   .action-bar {
     padding: 0 12px;
