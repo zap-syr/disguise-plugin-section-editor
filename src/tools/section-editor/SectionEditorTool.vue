@@ -8,6 +8,7 @@ import PopPanel from './PopPanel.vue'
 import SelectionBar from './SelectionBar.vue'
 import SectionLayers from './SectionLayers.vue'
 import { useTimeline } from '../../composables/useTimeline.js'
+import { usePlayhead } from '../../composables/usePlayhead.js'
 import { useToast } from '../../composables/useToast.js'
 import { useToolSettings } from '../../composables/useToolSettings.js'
 import { formatTimecode } from '../../utils/timecode.js'
@@ -30,7 +31,7 @@ const { show: showToast } = useToast()
 const applying = ref(false)
 const filter = ref('')
 
-const isGuiTrack = computed(() => !!snapshot.value?.track?.isGui)
+const { playhead, inTimeline: isGuiTrack } = usePlayhead()
 const GUI_ONLY = 'Only for the track open in the timeline'
 const trackKey = computed(() => snapshot.value?.track?.path ?? '')
 
@@ -88,16 +89,53 @@ async function selectFromTimeline() {
   selectRows(rows)
 }
 
-async function selectFromPlayhead() {
-  const fresh = await freshSnapshot()
-  if (!fresh?.track?.isGui) return
-  const start = fresh.sections.length ? fresh.sections[sectionIndexAt(fresh.sections, fresh.playheadBeat)].beat : 0
+function selectFromPlayhead() {
+  const s = snapshot.value
+  if (!playhead.value || !s) return
+  const start = s.sections.length ? s.sections[sectionIndexAt(s.sections, playhead.value.beat)].beat : 0
   const rows = visibleRows.value.filter((r) => r.beat >= start - BEAT_EPS)
   if (!rows.length) {
     showToast('No rows from the playhead to the end', 'error')
     return
   }
   selectRows(rows)
+}
+
+// --- The row under the playhead: the last row starting at or before it. Only the track open in
+// the timeline has a playhead; it comes live through Live Update (usePlayhead) ---
+
+const playheadKey = computed(() => {
+  const beat = playhead.value?.beat
+  if (beat == null) return ''
+  let key = ''
+  for (const r of list.value.rows) {
+    if (r.beat <= beat + BEAT_EPS) key = r.key
+    else break
+  }
+  return key
+})
+
+const flashKey = ref('')
+let flashTimer = 0
+
+// Scrolls to the row under the playhead and flashes it.
+async function scrollToPlayhead() {
+  const key = playheadKey.value
+  if (!key) {
+    showToast('No row at the playhead', 'error')
+    return
+  }
+  if (!visibleRows.value.some((r) => r.key === key)) {
+    showToast('The playhead row is hidden by the filter', 'error')
+    return
+  }
+  tableWrap.value?.querySelector(`tr[data-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'center' })
+  // Off and on again, so a second press restarts the flash.
+  flashKey.value = ''
+  await nextTick()
+  flashKey.value = key
+  clearTimeout(flashTimer)
+  flashTimer = setTimeout(() => (flashKey.value = ''), 1200)
 }
 
 // --- Actions on the selected rows: one popover or menu open at a time ('cues' | 'notes' | 'remove') ---
@@ -245,7 +283,8 @@ onActivated(() => window.addEventListener('keydown', onKeydown))
 onDeactivated(() => window.removeEventListener('keydown', onKeydown))
 onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
-// --- Go to a row: moves the Designer playhead, so only on an explicit action ---
+// --- Go to a row: moves the Designer playhead, so only on an explicit action. The marker follows
+// through the live playhead ---
 
 async function goTo(row) {
   if (!isGuiTrack.value) return
@@ -353,6 +392,17 @@ async function apply() {
           Replace all ({{ replacePlan.length }})
         </button>
       </template>
+      <button
+        type="button"
+        class="ghost icon-text"
+        :disabled="!isGuiTrack"
+        :title="isGuiTrack ? 'Scroll to the row under the playhead' : GUI_ONLY"
+        aria-label="Scroll to the playhead"
+        @click="scrollToPlayhead"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10 M12 2v4 M12 18v4 M2 12h4 M18 12h4" /></svg>
+        <span class="btn-label">Playhead</span>
+      </button>
       <span class="select-label">Select:</span>
       <button
         type="button"
@@ -403,7 +453,10 @@ async function apply() {
         </thead>
         <tbody>
           <template v-for="row in visibleRows" :key="row.key">
-          <tr :data-key="row.key" :class="{ selected: selected[row.key], open: openLayers[row.key] }">
+          <tr
+            :data-key="row.key"
+            :class="{ selected: selected[row.key], open: openLayers[row.key], playhead: row.key === playheadKey, flash: row.key === flashKey }"
+          >
             <td class="check" @pointerdown="onCheckDown(row, $event)">
               <CheckBox
                 :model-value="!!selected[row.key]"
@@ -413,7 +466,11 @@ async function apply() {
               />
             </td>
             <td class="num">{{ row.atSectionStart ? row.section : '' }}</td>
-            <td class="meta time" :title="isGuiTrack ? 'Double-click to move the playhead here' : ''" @dblclick="goTo(row)">
+            <td
+              class="meta time"
+              :title="row.key === playheadKey ? 'The playhead is in this row' : isGuiTrack ? 'Double-click to move the playhead here' : ''"
+              @dblclick="goTo(row)"
+            >
               {{ tc(row.seconds) }}
             </td>
             <td class="cell cue">
@@ -752,6 +809,22 @@ async function apply() {
 }
 .section-table tbody tr.selected {
   background: rgba(10, 132, 255, 0.1);
+}
+/* The row under the playhead: a green edge and time, apart from the blue selection and the
+   yellow edits. */
+.section-table tbody tr.playhead > td.check {
+  box-shadow: inset 3px 0 0 #34c759;
+}
+.section-table tbody tr.playhead > td.time {
+  color: #34c759;
+}
+.section-table tbody tr.flash {
+  animation: row-flash 1.2s ease-out;
+}
+@keyframes row-flash {
+  from {
+    background: rgba(52, 199, 89, 0.25);
+  }
 }
 .section-table .check {
   width: 36px;

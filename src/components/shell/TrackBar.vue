@@ -2,10 +2,12 @@
 import { computed } from 'vue'
 import MenuSelect from '../ui/MenuSelect.vue'
 import { useTimeline } from '../../composables/useTimeline.js'
+import { usePlayhead } from '../../composables/usePlayhead.js'
 import { formatTimecode } from '../../utils/timecode.js'
 import { sectionIndexAt } from '../../utils/sections.js'
 
 const { snapshot, loading, error, trackPath, refresh } = useTimeline()
+const { playhead, inTimeline, live } = usePlayhead()
 
 const trackOptions = computed(() => {
   const s = snapshot.value
@@ -26,12 +28,14 @@ const info = computed(() => {
   const s = snapshot.value
   if (!s?.track) return null
   const t = s.track
+  const p = playhead.value
   return {
     sections: s.sections.length,
     cues: s.cues.length,
-    playhead: t.isGui
-      ? `${formatTimecode(s.playheadSeconds, s.fps)}, section ${s.sections.length ? sectionIndexAt(s.sections, s.playheadBeat) + 1 : 0}`
-      : 'not in timeline',
+    playhead: p
+      ? `${formatTimecode(p.seconds, s.fps)}, section ${s.sections.length ? sectionIndexAt(s.sections, p.beat) + 1 : 0}`
+      : inTimeline.value ? '-' : 'not in timeline',
+    playheadTitle: p?.live ? `Live from transport ${live.value.transport}` : 'Read with the track; updates on focus and Refresh',
     selection: !t.isGui
       ? '-'
       : !s.selection
@@ -58,7 +62,7 @@ function onRefresh() {
       <dl class="track-stats">
         <div><dt>Sections</dt><dd>{{ info.sections }}</dd></div>
         <div><dt>Cues</dt><dd>{{ info.cues }}</dd></div>
-        <div class="optional-narrow"><dt>Playhead</dt><dd>{{ info.playhead }}</dd></div>
+        <div class="optional-narrow" :title="info.playheadTitle"><dt>Playhead</dt><dd>{{ info.playhead }}</dd></div>
         <div class="optional"><dt>Selected</dt><dd>{{ info.selection }}</dd></div>
       </dl>
       <span v-if="error" class="stale" :title="error">not updated</span>

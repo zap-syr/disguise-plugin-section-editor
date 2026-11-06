@@ -6,6 +6,7 @@ import ToastHost from './components/ui/ToastHost.vue'
 import { tools, findTool } from './tools/registry.js'
 import { useTimeline } from './composables/useTimeline.js'
 import { loadValue, saveValue } from './composables/useToolSettings.js'
+import { startPlayhead, stopPlayhead } from './composables/usePlayhead.js'
 
 const activeId = ref(findTool(loadValue('active-tool', '')).id)
 const activeTool = computed(() => findTool(activeId.value))
@@ -16,15 +17,20 @@ function selectTool(id) {
 }
 
 // Re-read the track whenever the operator comes back to the plugin window
-// (e.g. after selecting layers or moving the playhead in Designer). No polling.
+// (e.g. after selecting layers or editing in Designer). No polling: the playhead comes live
+// through Live Update.
 const { refresh } = useTimeline()
 const onFocus = () => refresh().catch(() => {})
 
 onMounted(() => {
   onFocus()
   window.addEventListener('focus', onFocus)
+  startPlayhead()
 })
-onBeforeUnmount(() => window.removeEventListener('focus', onFocus))
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', onFocus)
+  stopPlayhead()
+})
 </script>
 
 <template>
