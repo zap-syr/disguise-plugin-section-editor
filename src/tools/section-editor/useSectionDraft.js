@@ -74,5 +74,42 @@ export function useSectionDraft(snapshot, trackKey) {
     delete draftsByTrack[trackKey.value]
   }
 
-  return { draft, list, counts, hasDraft, setNote, setCue, revertPart, revertRow, keepMine, discard }
+  // --- Undo: a copy of the track's draft is kept before every change (a bulk action counts as one),
+  // per track, up to UNDO_LIMIT steps. Cleared after Apply: what is written is undone in Designer ---
+
+  const UNDO_LIMIT = 30
+  const historyByTrack = reactive({}) // track -> [{ label, draft }]
+  const lastUndo = computed(() => historyByTrack[trackKey.value]?.at(-1) ?? null)
+
+  // Runs an action on the draft as one undo step; nothing is recorded when the draft did not change.
+  // label names the action for the Undo button, e.g. "Fill notes (5)".
+  function change(label, action) {
+    const track = trackKey.value
+    const before = JSON.stringify(draftsByTrack[track] ?? {})
+    action()
+    if (JSON.stringify(draftsByTrack[track] ?? {}) === before) return
+    if (!historyByTrack[track]) historyByTrack[track] = []
+    const stack = historyByTrack[track]
+    stack.push({ label, draft: JSON.parse(before) })
+    if (stack.length > UNDO_LIMIT) stack.shift()
+  }
+
+  // A restored draft may hold parts Designer matches by now: the next refresh drops them, and
+  // parts changed in Designer meanwhile show as conflicts, as for any other edit.
+  function undo() {
+    const step = historyByTrack[trackKey.value]?.pop()
+    if (!step) return null
+    if (Object.keys(step.draft).length) draftsByTrack[trackKey.value] = step.draft
+    else delete draftsByTrack[trackKey.value]
+    return step.label
+  }
+
+  function clearHistory() {
+    delete historyByTrack[trackKey.value]
+  }
+
+  return {
+    draft, list, counts, hasDraft, setNote, setCue, revertPart, revertRow, keepMine, discard,
+    change, undo, lastUndo, clearHistory,
+  }
 }

@@ -36,10 +36,13 @@ const { playhead, inTimeline: isGuiTrack, live } = usePlayhead()
 const GUI_ONLY = 'Only for the track open in the timeline'
 const trackKey = computed(() => snapshot.value?.track?.path ?? '')
 
-const { draft, list, counts, hasDraft, setNote, setCue, revertPart, revertRow, keepMine, discard: discardDraft } = useSectionDraft(snapshot, trackKey)
+const {
+  draft, list, counts, hasDraft, setNote, setCue, revertPart, revertRow, keepMine, discard: discardDraft,
+  change, undo, lastUndo, clearHistory,
+} = useSectionDraft(snapshot, trackKey)
 const {
   layerEntries, openLayers, layerCounts, layerButtonTitle, loadLayers, toggleLayers, layerPanel, layerText,
-  mediaEntries, loadMedia, retryMedia,
+  allLayersOpen, toggleAllLayers, mediaEntries, loadMedia, retryMedia,
 } = useSectionLayers(snapshot, trackKey, list)
 
 // Quick filters (No note, No cue, Changed): ids of the ones that are on, combined with AND.
@@ -79,8 +82,16 @@ const hasConflict = (row) => row.action === 'conflict' || row.cue.action === 'co
 const isEdited = (row) => row.edited || row.cue.edited
 
 function discard() {
-  discardDraft()
+  change('Discard', discardDraft)
   editing.value = null
+}
+
+// Undo: the last change of the draft (a bulk action is one step). A button, since keys do not reach
+// the plugin inside Designer; Ctrl+Z in a browser too.
+function undoLast() {
+  editing.value = null
+  const label = undo()
+  if (label) showToast(`Undone: ${label}`)
 }
 
 // --- Select from the Designer timeline. Both re-read the track first: the operator has just
@@ -220,19 +231,21 @@ const removeCounts = computed(() => ({
 }))
 
 // what: 'cues' | 'notes' | 'both'
+const REMOVE_LABELS = { cues: 'Remove cues', notes: 'Remove notes', both: 'Remove cues and notes' }
+
 function removeSelected(what) {
-  if (what !== 'cues') {
-    for (const row of noteRows.value) {
+  const notes = what !== 'cues' ? noteRows.value : []
+  const cues = what !== 'notes' ? cueRows.value : []
+  change(`${REMOVE_LABELS[what]} (${removeCounts.value[what]})`, () => {
+    for (const row of notes) {
       if (row.current !== null) setNote(row, '')
       else revertPart(row, 'note')
     }
-  }
-  if (what !== 'notes') {
-    for (const row of cueRows.value) {
+    for (const row of cues) {
       if (row.cue.current !== null) setCue(row, '')
       else revertPart(row, 'cue')
     }
-  }
+  })
   openAction.value = ''
 }
 
@@ -273,7 +286,10 @@ const canFill = computed(() =>
 
 function applyFill() {
   if (!canFill.value) return
-  for (const { row, text } of fillItems.value) setNote(row, text)
+  const items = fillItems.value
+  change(`${isPaste.value ? 'Paste list' : 'Fill notes'} (${items.length})`, () => {
+    for (const { row, text } of items) setNote(row, text)
+  })
   if (isPaste.value) pasteText.value = ''
   openAction.value = ''
 }
@@ -289,7 +305,10 @@ const canFillCues = computed(() => !cuePlan.value.errors.length && cuePlan.value
 
 function applyCueFill() {
   if (!canFillCues.value) return
-  for (const { row, text } of cuePlan.value.items) setCue(row, text)
+  const items = cuePlan.value.items
+  change(`Fill cues (${items.length})`, () => {
+    for (const { row, text } of items) setCue(row, text)
+  })
   openAction.value = ''
 }
 
@@ -301,7 +320,10 @@ const replaceScope = computed(() => (selectedRows.value.length ? selectedRows.va
 const replacePlan = computed(() => buildReplace(replaceScope.value, filter.value, replacement.value))
 
 function applyReplace() {
-  for (const { row, text } of replacePlan.value) setNote(row, text)
+  const items = replacePlan.value
+  change(`Replace all (${items.length})`, () => {
+    for (const { row, text } of items) setNote(row, text)
+  })
 }
 
 // --- Inline editing: Enter or leaving the cell saves, Tab / Shift+Tab move to the next / previous
@@ -331,8 +353,11 @@ function startEdit(row, part) {
 
 function commitEdit(row, part) {
   if (!isEditing(row, part) || editInvalid.value) return
-  if (part === 'note') setNote(row, editText.value)
-  else setCue(row, editText.value)
+  const text = editText.value
+  change(`Edit ${part} at ${tc(row.seconds)}`, () => {
+    if (part === 'note') setNote(row, text)
+    else setCue(row, text)
+  })
   editing.value = null
 }
 
@@ -358,11 +383,20 @@ function editNext(row, part, step) {
   }
 }
 
-// --- Esc: closes the open popover or menu, else clears the selection. Only reaches the plugin in
-// a browser, inside Designer the buttons do the same ---
+// --- Esc: closes the open popover or menu, else clears the selection. Ctrl+Z undoes the last draft
+// change outside text fields. Keys only reach the plugin in a browser, inside Designer the buttons
+// do the same ---
 
 function onKeydown(event) {
-  if (event.key !== 'Escape' || event.defaultPrevented) return
+  if (event.defaultPrevented) return
+  if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'z') {
+    if (editing.value || event.target.closest?.('input, textarea')) return
+    if (!lastUndo.value) return
+    event.preventDefault()
+    undoLast()
+    return
+  }
+  if (event.key !== 'Escape') return
   if (editing.value) return
   if (openAction.value) openAction.value = ''
   else if (selectedRows.value.length) clearSelection()
@@ -446,6 +480,8 @@ async function apply() {
     // What was written stays written; the refresh below drops it from the draft.
     showToast(done.length ? `${done.join('. ')}. Then failed: ${e.message}` : e.message, 'error', 6000)
   } finally {
+    // Written changes are undone in Designer (Ctrl+Z there), not in the draft.
+    if (done.length) clearHistory()
     await refresh().catch(() => {})
     applying.value = false
   }
@@ -566,7 +602,22 @@ async function apply() {
             <th>Note</th>
             <th class="col-changes"><span class="label-long">Changes</span><span class="label-short" title="Changes">Chg</span></th>
             <th class="col-tools"><span class="sr-only">Row actions</span></th>
-            <th class="col-layers" :title="snapshot?.layersTruncated ? 'Too many layers on the track: counts are partial' : 'Layers playing in the section'">Layers</th>
+            <th class="col-layers">
+              <!-- The header expands or collapses the layers of every section. -->
+              <button
+                type="button"
+                class="th-btn"
+                :class="{ active: allLayersOpen }"
+                :aria-expanded="allLayersOpen"
+                :aria-label="allLayersOpen ? 'Collapse the layers of all sections' : 'Expand the layers of all sections'"
+                :title="`${allLayersOpen ? 'Collapse' : 'Expand'} the layers of all sections${snapshot?.layersTruncated ? '. Too many layers on the track: counts are partial' : ''}`"
+                @click="toggleAllLayers"
+              >
+                <span class="label-long">Layers</span>
+                <svg class="label-short th-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l8 4.5-8 4.5-8-4.5z M4 13l8 4.5 8-4.5" /></svg>
+                <svg class="th-chevron" viewBox="0 0 24 24" aria-hidden="true"><path :d="allLayersOpen ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6'" /></svg>
+              </button>
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -666,7 +717,7 @@ async function apply() {
                 class="icon-btn"
                 title="Keep my text and write it over the Designer one"
                 aria-label="Keep my text"
-                @click="keepMine(row)"
+                @click="change(`Keep my text at ${tc(row.seconds)}`, () => keepMine(row))"
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10" /></svg>
               </button>
@@ -676,7 +727,7 @@ async function apply() {
                 class="icon-btn"
                 :title="hasConflict(row) ? 'Take the Designer values' : 'Revert to the Designer values'"
                 aria-label="Revert the row"
-                @click="revertRow(row)"
+                @click="change(`Revert row at ${tc(row.seconds)}`, () => revertRow(row))"
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.34-5.66 M4 4v5h5" /></svg>
               </button>
@@ -718,7 +769,7 @@ async function apply() {
                 :tc="tc"
                 :mute-known="isGuiTrack"
                 @retry="loadLayers(row)"
-                @use-as-note="(text) => setNote(row, text)"
+                @use-as-note="(text) => change(`Use as note in section ${row.section}`, () => setNote(row, text))"
               />
             </td>
           </tr>
@@ -806,7 +857,20 @@ async function apply() {
           <span v-if="counts.duplicateCues" class="status-warn" title="The same cue number more than once on the track">Duplicates: {{ counts.duplicateCues }}</span>
         </template>
         <span v-else class="status-note">Click a cue or note to edit it, Tab moves to the next one</span>
-        <button v-if="hasDraft" type="button" class="link-btn" title="Drop all unsaved edits" @click="discard">Discard</button>
+        <!-- Undo the last change and drop them all, side by side. Undo stays after Discard, to undo it. -->
+        <span v-if="lastUndo || hasDraft" class="draft-links">
+          <button
+            v-if="lastUndo"
+            type="button"
+            class="link-btn"
+            :title="`Undo: ${lastUndo.label}`"
+            :aria-label="`Undo ${lastUndo.label}`"
+            @click="undoLast"
+          >
+            Undo
+          </button>
+          <button v-if="hasDraft" type="button" class="link-btn" title="Drop all unsaved edits" @click="discard">Discard</button>
+        </span>
       </div>
       <button type="button" class="btn-primary" :disabled="!canApply" @click="apply">
         {{ applying ? 'Writing...' : counts.toWrite ? `Apply (${counts.toWrite})` : 'Apply' }}
@@ -1062,6 +1126,51 @@ async function apply() {
 }
 .col-layers {
   width: 88px;
+}
+/* The Layers header is a button: it expands or collapses every section. Looks like the header
+   text, with a chevron. */
+.th-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+.th-btn:hover,
+.th-btn.active {
+  color: #ffffff;
+}
+.th-btn:hover {
+  background: #1f1f1f;
+}
+.th-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #0a84ff;
+}
+.th-btn svg {
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.th-chevron {
+  width: 10px;
+  height: 10px;
+}
+.th-icon {
+  width: 13px;
+  height: 13px;
 }
 /* Centred: the header sits over the buttons, which differ in width (count, chevron). */
 .section-table td.layers-cell,
@@ -1406,6 +1515,11 @@ tr:hover .icon-btn.hover-only:disabled {
   white-space: nowrap;
   cursor: pointer;
   transition: background 0.2s ease;
+}
+.draft-links {
+  flex: none;
+  display: inline-flex;
+  gap: 12px;
 }
 .btn-primary:hover:not(:disabled) {
   background: #0060d1;

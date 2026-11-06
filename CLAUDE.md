@@ -37,7 +37,7 @@ There is no linter or formatter configured.
 - a pure planning module (`sectionPlan.js`) that turns snapshot + a per-track draft of edits into the rows to show and the operations to write, no I/O.
 - a service module (`sectionEditorService.js`) holding the Designer scripts.
 
-Section Editor layout: `SectionEditorTool.vue` holds the table, inline editing, Apply and the wiring; state lives in composables (`useSectionDraft.js` draft and rows, `useRowSelection.js` selection with drag-select, `useSectionLayers.js` layer counts and details); `SelectionBar.vue`, `PopPanel.vue` (popover shell, full-width sheet in a narrow window), `CueFillForm.vue`, `NoteFillForm.vue` and `SectionLayers.vue` are the pieces around it.
+Section Editor layout: `SectionEditorTool.vue` holds the table, inline editing, Apply and the wiring; state lives in composables (`useSectionDraft.js` draft, rows and undo history - wrap every draft change in `change(label, fn)` so it can be undone, `useRowSelection.js` selection with drag-select, `useSectionLayers.js` layer counts and details); `SelectionBar.vue`, `PopPanel.vue` (popover shell, full-width sheet in a narrow window), `CueFillForm.vue`, `NoteFillForm.vue` and `SectionLayers.vue` are the pieces around it.
 
 Section Editor specifics: every edit goes to a draft keyed by `String(beat)` (`{ note?, cue? }`, each with the Designer text at the start of the edit to detect conflicts) and is written only on Apply, after a fresh read. Writes use the exact beats read from Designer (`noteAtBeat` / `tagAtBeat` match exactly). Per-track state lives in reactive maps; create a track's slot with `map[k] = {}` and read it back through the map, since `map[k] ??= {}` returns the plain object and later async changes to it do not update the view.
 
