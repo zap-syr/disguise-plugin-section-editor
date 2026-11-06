@@ -427,16 +427,15 @@ const tc = (seconds) => formatTimecode(seconds, fps.value)
 
 const ACTION_LABELS = { new: 'new', change: 'change', remove: 'remove', conflict: 'conflict' }
 
+// Always both parts, Cue then Note, each with action '' when it has no change: they fill fixed slots.
 function badges(row) {
-  const out = []
-  for (const [part, p] of [['Cue', row.cue], ['Note', row]]) {
-    if (!ACTION_LABELS[p.action]) continue
+  return [['Cue', row.cue], ['Note', row]].map(([part, p]) => {
+    if (!ACTION_LABELS[p.action]) return { part, action: '' }
     const title = p.action === 'conflict'
       ? `${part} changed in Designer to: ${p.current ?? '(none)'}`
       : `${part} ${ACTION_LABELS[p.action]}`
-    out.push({ part, action: p.action, label: ACTION_LABELS[p.action], title })
-  }
-  return out
+    return { part, action: p.action, label: ACTION_LABELS[p.action], title }
+  })
 }
 
 function statusParts(c) {
@@ -705,9 +704,13 @@ async function apply() {
                 <template v-else>{{ row.text || '+ add note' }}</template>
               </button>
             </td>
+            <!-- Two fixed slots, Cue then Note, so a Note badge lines up whether the row has a Cue
+                 badge or not. -->
             <td class="changes">
-              <span v-for="b in badges(row)" :key="b.part" class="badge" :class="b.action" :title="b.title">
-                {{ b.part }}<span class="badge-action">{{ b.label }}</span>
+              <span v-for="b in badges(row)" :key="b.part" class="badge-slot" :class="b.part.toLowerCase()">
+                <span v-if="b.action" class="badge" :class="b.action" :title="b.title">
+                  <span class="part-long">{{ b.part }}</span><span class="part-short">{{ b.part[0] }}</span><span class="badge-action">{{ b.label }}</span>
+                </span>
               </span>
             </td>
             <td class="tools">
@@ -1118,8 +1121,9 @@ async function apply() {
 .col-cue {
   width: 110px;
 }
+/* Fits the widest pair: CUE CONFLICT in the Cue slot and NOTE CONFLICT. */
 .col-changes {
-  width: 170px;
+  width: 200px;
 }
 .col-tools {
   width: 56px;
@@ -1220,8 +1224,10 @@ async function apply() {
   background: rgba(10, 132, 255, 0.15);
   color: #ffffff;
 }
+/* No layers: a quieter text colour instead of opacity, which made the button vanish over the
+   see-through window in Designer. */
 .layers-btn.none:not(.active) {
-  opacity: 0.5;
+  color: #888888;
 }
 .layers-btn:focus-visible {
   outline: none;
@@ -1339,6 +1345,17 @@ async function apply() {
 }
 .badge-action {
   margin-left: 4px;
+}
+/* The Cue slot keeps its width when empty, so Note badges line up down the column. */
+.badge-slot {
+  display: inline-block;
+  vertical-align: middle;
+}
+.badge-slot.cue {
+  width: 92px;
+}
+.part-short {
+  display: none;
 }
 .badge.new {
   background: rgba(10, 132, 255, 0.15);
@@ -1572,12 +1589,19 @@ tr:hover .icon-btn.hover-only:disabled {
     gap: 5px;
     padding: 0 8px;
   }
+}
+
+/* Below 900px the Changes badges show the part only (the colour tells the action, the title the
+   full text), so the wider Changes column does not take room from Note. */
+@container sections (max-width: 900px) {
   .col-changes {
     width: 120px;
   }
-  /* Changes badges show the part only; the colour tells the action, the title the full text. */
   .badge-action {
     display: none;
+  }
+  .badge-slot.cue {
+    width: 44px;
   }
 }
 
@@ -1625,9 +1649,19 @@ tr:hover .icon-btn.hover-only:disabled {
   .layers-btn svg.chevron {
     display: none;
   }
+  /* C / N: "CUE" and "NOTE" side by side do not fit the compact column. */
   .badge {
-    margin-right: 2px;
-    padding: 2px 4px;
+    margin-right: 0;
+    padding: 2px 5px;
+  }
+  .part-long {
+    display: none;
+  }
+  .part-short {
+    display: inline;
+  }
+  .badge-slot.cue {
+    width: 22px;
   }
 }
 </style>
