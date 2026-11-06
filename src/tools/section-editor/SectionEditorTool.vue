@@ -805,7 +805,6 @@ async function apply() {
       v-if="openAction === 'cues'"
       title="Fill cues"
       :count="selectedRows.length"
-      :width="380"
       sheet
       :apply-label="`Fill (${cuePlan.items.length})`"
       :apply-disabled="!canFillCues"
@@ -819,6 +818,7 @@ async function apply() {
       v-if="openAction === 'notes'"
       title="Fill notes"
       :count="selectedRows.length"
+      sheet
       :apply-label="`Fill (${fillItems.length})`"
       :apply-disabled="!canFill"
       @close="openAction = ''"

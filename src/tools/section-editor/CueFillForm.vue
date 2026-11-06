@@ -103,6 +103,7 @@ const result = computed(() => {
 
 <style scoped>
 .cue-fill {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -138,7 +139,9 @@ const result = computed(() => {
 .field {
   min-width: 0;
 }
+/* At the bottom of the popover, as in Fill notes. */
 .result {
+  margin-top: auto;
   display: flex;
   align-items: center;
   gap: 8px;

@@ -75,9 +75,13 @@ const emptyReason = computed(() =>
 
 <template>
   <div ref="root" class="note-fill">
-    <SegmentedControl v-model="s.mode" :options="MODE_OPTIONS" />
+    <div class="block">
+      <SegmentedControl v-model="s.mode" :options="MODE_OPTIONS" />
+      <p class="hint">{{ s.mode === 'paste' ? 'One pasted line per selected row, in order' : 'Every selected row gets a note from the template' }}</p>
+    </div>
 
     <template v-if="s.mode === 'paste'">
+      <div class="block grow">
       <label class="label" for="paste-list">List</label>
       <textarea
         id="paste-list"
@@ -90,11 +94,17 @@ const emptyReason = computed(() =>
         @keydown.ctrl.enter.prevent="$emit('submit')"
       />
       <p class="preview" :class="{ warn: pasteStatus.warn }">{{ pasteStatus.text }}</p>
-      <p v-if="pastePlan.items.length" class="preview" :title="pastePreview">{{ pastePreview }}</p>
-      <p v-else-if="pastePlan.lines" class="preview">Nothing to fill: the lines match the notes already there</p>
+      </div>
+      <div class="result">
+        <span class="result-label">Result</span>
+        <span v-if="pastePlan.items.length" class="result-value" :title="pastePreview">{{ pastePreview }}</span>
+        <span v-else-if="pastePlan.lines" class="result-value muted">Nothing to fill: the lines match the notes</span>
+        <span v-else class="result-value muted">Nothing pasted yet</span>
+      </div>
     </template>
 
     <template v-else>
+    <div class="block">
     <label class="label">Template</label>
     <div class="fill-template" @keydown.enter.prevent="$emit('submit')">
       <TextField v-model="s.template" placeholder="Panel {n}" :invalid="!normalizeNote(s.template)" aria-label="Template" />
@@ -104,7 +114,10 @@ const emptyReason = computed(() =>
         {{ t.token }}
       </button>
     </div>
+    <p class="hint">Click a token to add it to the template</p>
+    </div>
     <!-- The counter of {n}: dimmed (still editable) while the template has no {n}. -->
+    <div class="block">
     <div class="grid" :class="{ off: !usesCounter }" :title="usesCounter ? '' : 'Used by {n}, which the template does not have'">
       <div>
         <label class="label">Start</label>
@@ -123,30 +136,54 @@ const emptyReason = computed(() =>
       </div>
     </div>
     <p v-if="!usesCounter" class="hint">Start, Step and Digits set the {n} counter; add {n} to use them</p>
+    </div>
+    <div class="block">
     <label class="label">Rows with a note</label>
     <SegmentedControl v-model="s.existing" :options="EXISTING_OPTIONS" />
-    <p v-if="errors.length" class="error">{{ errors[0] }}</p>
-    <p v-else-if="media?.error" class="error media-error" :title="media.error">
-      <span class="error-text">Media not read: {{ media.error }}</span>
-      <button type="button" class="link-btn" @click="$emit('retry-media')">Retry</button>
-    </p>
-    <p v-else-if="media?.loading" class="preview">Reading media from Designer...</p>
-    <p v-else class="preview" :title="preview">{{ plan.length ? preview : emptyReason }}</p>
+    <p class="hint">{{ s.existing === 'skip' ? 'Rows with a note keep it and take no number' : 'Notes already there are replaced' }}</p>
+    </div>
+    <!-- At the bottom, as in Fill cues. -->
+    <div class="result" :class="{ error: errors.length || media?.error }">
+      <span class="result-label">Result</span>
+      <span v-if="errors.length" class="result-value" :title="errors[0]">{{ errors[0] }}</span>
+      <template v-else-if="media?.error">
+        <span class="result-value" :title="media.error">Media not read: {{ media.error }}</span>
+        <button type="button" class="link-btn" @click="$emit('retry-media')">Retry</button>
+      </template>
+      <span v-else-if="media?.loading" class="result-value muted">Reading media from Designer...</span>
+      <span v-else-if="plan.length" class="result-value" :title="preview">{{ preview }}</span>
+      <span v-else class="result-value muted" :title="emptyReason">{{ emptyReason }}</span>
+    </div>
     </template>
   </div>
 </template>
 
 <style scoped>
+/* Groups of label + control, 12px apart, as in Fill cues. */
 .note-fill {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+}
+.block {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 12px;
+}
+.block.grow {
+  flex: 1;
+  min-height: 0;
+}
+.grid .label {
+  margin-bottom: 6px;
+}
+.grid .hint {
+  margin-top: 6px;
 }
 .label {
   display: block;
-  margin-top: 4px;
-  margin-bottom: 4px;
   color: #d4d4d4;
   font-size: 12px;
   font-weight: 600;
@@ -185,35 +222,71 @@ const emptyReason = computed(() =>
   opacity: 0.45;
 }
 .hint {
-  margin: 4px 0 0;
+  margin: 0;
   color: #9c9c9c;
   font-size: 11px;
   line-height: 1.35;
   font-variant-numeric: tabular-nums;
 }
-.preview,
-.error {
+.preview {
   margin: 4px 0 0;
   overflow: hidden;
+  color: #9c9c9c;
   font-size: 11px;
   line-height: 1.4;
   white-space: nowrap;
   text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
 }
-.preview {
-  color: #9c9c9c;
-}
 .preview.warn {
   color: #ffd60a;
 }
+/* Result: the same box as in Fill cues, at the bottom of the popover. */
+.result {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 0 10px;
+  background: #181818;
+  border: 1px solid #2a2a2a;
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.result-label {
+  flex: none;
+  color: #888888;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+.result-value {
+  min-width: 0;
+  overflow: hidden;
+  color: #ffd60a;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.result-value.muted {
+  color: #888888;
+  font-weight: 400;
+}
+.result.error .result-value {
+  color: #ef4444;
+  font-weight: 400;
+}
+/* Takes the free height of the popover. */
 .paste-list {
+  flex: 1 1 140px;
   box-sizing: border-box;
   width: 100%;
-  min-height: 140px;
-  max-height: 260px;
+  min-height: 100px;
   padding: 8px 10px;
-  resize: vertical;
+  resize: none;
   background: #181818;
   border: 1px solid #3a3a3a;
   border-radius: 6px;
@@ -239,18 +312,6 @@ const emptyReason = computed(() =>
 .scrollable::-webkit-scrollbar-thumb {
   background: #333333;
   border-radius: 3px;
-}
-.error {
-  color: #ef4444;
-}
-.media-error {
-  display: flex;
-  gap: 8px;
-}
-.error-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .link-btn {
   flex: none;

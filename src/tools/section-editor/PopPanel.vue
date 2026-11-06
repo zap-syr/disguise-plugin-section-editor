@@ -1,11 +1,12 @@
 <script setup>
 // A popover above the selection bar: title, row count, close, a scrolling body (default slot) and a
-// footer with Cancel and the apply button. sheet: in the narrow window it becomes a full-width
-// sheet under the track bar with a back arrow instead of the close button.
+// footer with Cancel and the apply button. Every popover has the same size, so Fill cues and Fill
+// notes open alike; a form fills the body and keeps its result at the bottom. sheet: in the narrow
+// window it becomes a full-width sheet under the track bar with a back arrow instead of the close
+// button.
 defineProps({
   title: { type: String, required: true },
   count: { type: Number, required: true },
-  width: { type: Number, default: 320 },
   sheet: { type: Boolean, default: false },
   applyLabel: { type: String, required: true },
   applyDisabled: { type: Boolean, default: false },
@@ -14,7 +15,7 @@ defineEmits(['close', 'apply'])
 </script>
 
 <template>
-  <div class="pop" :class="{ sheet }" :style="{ width: `min(${width}px, calc(100% - 24px))` }" role="dialog" :aria-label="title">
+  <div class="pop" :class="{ sheet }" role="dialog" :aria-label="title">
     <div class="pop-head">
       <button v-if="sheet" type="button" class="icon-btn pop-back" aria-label="Back" title="Back to the list" @click="$emit('close')">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>
@@ -46,7 +47,9 @@ defineEmits(['close', 'apply'])
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
-  max-height: calc(100% - 128px);
+  /* The natural size of Fill cues, the larger form; a low window scrolls the body. */
+  width: min(380px, calc(100% - 24px));
+  height: min(530px, calc(100% - 128px));
   background: #1e1e1e;
   border: 1px solid rgba(10, 132, 255, 0.55);
   border-radius: 6px;
@@ -79,14 +82,21 @@ defineEmits(['close', 'apply'])
 .pop-close {
   margin-left: auto;
 }
-.pop-back {
+/* Under .pop-head: .icon-btn comes later and would show the arrow outside the narrow sheet. */
+.pop-head .pop-back {
   display: none;
   margin: 0 -2px 0 -4px;
 }
+/* A flex column, so the form inside can fill the height and push its result to the bottom. */
 .pop-scroll {
   flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
   overflow-y: auto;
+}
+.pop-scroll > :deep(*) {
+  flex: 1 0 auto;
 }
 .pop-foot {
   flex: none;
@@ -203,15 +213,15 @@ defineEmits(['close', 'apply'])
     left: 0;
     right: 0;
     bottom: 52px;
-    width: auto !important;
-    max-height: none;
+    width: auto;
+    height: auto;
     transform: none;
     border: none;
     border-bottom: 1px solid #2a2a2a;
     border-radius: 0;
     box-shadow: none;
   }
-  .sheet .pop-back {
+  .sheet .pop-head .pop-back {
     display: inline-grid;
   }
   .sheet .pop-close {
