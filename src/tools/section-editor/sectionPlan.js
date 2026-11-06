@@ -195,7 +195,10 @@ export const FILL_TOKENS = [
   { token: '{s}', title: 'Section number' },
   { token: '{cue}', title: 'CUE tag of the row; rows without a cue are skipped' },
   { token: '{text}', title: 'Current note text; rows without a note are skipped' },
+  { token: '{media}', title: 'Media of the top playing layer of the section; rows without media are skipped' },
 ]
+
+export const usesMedia = (settings) => settings.template.includes('{media}')
 
 export function fillErrors(settings) {
   const errors = []
@@ -207,26 +210,30 @@ export function fillErrors(settings) {
 }
 
 // Texts for the given rows (in beat order). Skipped rows do not take a number, so the counter has
-// no gaps. A row is skipped when a {cue} / {text} it uses is empty: "GO {cue}" without a tag
-// would leave a bare "GO". {cue} is the cue the row shows, draft included.
+// no gaps. A row is skipped when a {cue} / {text} / {media} it uses is empty: "GO {cue}" without a
+// tag would leave a bare "GO". {cue} is the cue the row shows, draft included. mediaOf(row) gives
+// the media of the row's section (read from Designer by the caller), empty when there is none.
 // Returns [{ row, text }] for the rows to change.
-export function buildFill(rows, settings) {
+export function buildFill(rows, settings, mediaOf = () => '') {
   if (fillErrors(settings).length) return []
   const usesCue = settings.template.includes('{cue}')
   const usesText = settings.template.includes('{text}')
+  const withMedia = usesMedia(settings)
   const result = []
   let n = settings.start
   for (const row of rows) {
     const shown = row.action === 'remove' ? '' : row.text
     const cue = shownCue(row)
+    const media = withMedia ? normalizeNote(mediaOf(row) ?? '') : ''
     if (settings.existing === 'skip' && shown) continue
-    if ((usesCue && !cue) || (usesText && !shown)) continue
+    if ((usesCue && !cue) || (usesText && !shown) || (withMedia && !media)) continue
     const counter = String(Math.abs(n)).padStart(settings.digits, '0')
     const text = normalizeNote(
-      settings.template.replace(/\{(n|s|cue|text)\}/g, (_, token) => {
+      settings.template.replace(/\{(n|s|cue|text|media)\}/g, (_, token) => {
         if (token === 'n') return (n < 0 ? '-' : '') + counter
         if (token === 's') return row.section ?? ''
         if (token === 'cue') return cue
+        if (token === 'media') return media
         return shown
       }),
     )

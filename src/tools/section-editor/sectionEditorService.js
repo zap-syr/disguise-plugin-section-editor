@@ -77,20 +77,11 @@ return run()
   return { set, removed }
 }
 
-// Layers that play in [startBeat, endBeat), top to bottom as on the timeline. A group comes as its
-// own item ({ group: true }) followed by its layers one level deeper. Read on demand, when a section
-// is expanded. Item: { name, depth, tStart, tEnd, tStartSec, tEndSec, state, group?, type?, media? }
-// with state 0 = plays, 1 = muted (itself or a parent group), 2 = disabled.
-// media: what the layer shows at the section start (or its own start): the video / image file,
-// the Notch block or the Look; null for other modules. Only members verified on r34.2 are read:
-// a missing attribute fails the whole script, try/except does not catch it.
-export async function readSectionLayers(trackPath, startBeat, endBeat) {
-  const script = `
-def run():${findTrack(trackPath)}
-    a = ${JSON.stringify(startBeat)}
-    b = ${JSON.stringify(endBeat)}
-    budget = [${MAX_LAYER_WALK}]
-    out = []
+// Python media(l, mt, beat), defined inside run(): what a layer shows at a beat - the video / image
+// file, the Notch block or the Look; None for other modules. mt is the module's __username__.
+// Only members verified on r34.2 are read: a missing attribute fails the whole script, try/except
+// does not catch it.
+const PY_MEDIA = `
     def media(l, mt, beat):
         try:
             if mt == "NotchModule":
@@ -110,7 +101,20 @@ def run():${findTrack(trackPath)}
                         return r.description
         except Exception:
             pass
-        return None
+        return None`
+
+// Layers that play in [startBeat, endBeat), top to bottom as on the timeline. A group comes as its
+// own item ({ group: true }) followed by its layers one level deeper. Read on demand, when a section
+// is expanded. Item: { name, depth, tStart, tEnd, tStartSec, tEndSec, state, group?, type?, media? }
+// with state 0 = plays, 1 = muted (itself or a parent group), 2 = disabled.
+// media: what the layer shows at the section start (or its own start), see PY_MEDIA.
+export async function readSectionLayers(trackPath, startBeat, endBeat) {
+  const script = `
+def run():${findTrack(trackPath)}
+    a = ${JSON.stringify(startBeat)}
+    b = ${JSON.stringify(endBeat)}
+    budget = [${MAX_LAYER_WALK}]
+    out = []${PY_MEDIA}
     def walk(layers, depth, muted):
         for l in layers:
             if budget[0] <= 0:
@@ -140,6 +144,58 @@ return run()
 `
   const { layers, truncated } = await runScript(script)
   return { layers, truncated }
+}
+
+// Sections per script of readSectionsMedia: each layer is checked against every open section.
+const MEDIA_CHUNK = 100
+
+// Media of the top playing layer of each section: walking the layers top to bottom, the first one
+// that overlaps the section, is not muted or disabled and shows media. ranges: [[startBeat, endBeat]].
+// Returns { media: [string | null] in the order of ranges, truncated }. One bounded walk per chunk;
+// a section is done once it has media, the walk ends when all are.
+export async function readSectionsMedia(trackPath, ranges) {
+  const media = []
+  let truncated = false
+  for (let i = 0; i < ranges.length; i += MEDIA_CHUNK) {
+    const chunk = ranges.slice(i, i + MEDIA_CHUNK)
+    const script = `
+def run():${findTrack(trackPath)}
+    ranges = ${JSON.stringify(chunk)}
+    found = [None] * len(ranges)
+    left = [len(ranges)]
+    budget = [${MAX_LAYER_WALK}]${PY_MEDIA}
+    def walk(layers, muted):
+        for l in layers:
+            if budget[0] <= 0 or left[0] <= 0:
+                return
+            budget[0] -= 1
+            if not l.enabledIncludingParents:
+                continue
+            m = muted or not l.renderEnable
+            # Groups have no moduleType(): check the class first. Inside a muted group nothing plays.
+            if type(l).__name__ == "GroupLayer":
+                if not m:
+                    walk(list(l.layers), m)
+                continue
+            if m:
+                continue
+            mt = getattr(l.moduleType(), "__username__", "")
+            for i in range(len(ranges)):
+                a, b = ranges[i]
+                if found[i] is None and l.tStart < b and l.tEnd > a:
+                    x = media(l, mt, max(a, l.tStart))
+                    if x:
+                        found[i] = x
+                        left[0] -= 1
+    walk(list(current_track.layers), False)
+    return {"status": "success", "media": found, "truncated": budget[0] <= 0}
+return run()
+`
+    const result = await runScript(script)
+    media.push(...result.media)
+    truncated ||= result.truncated
+  }
+  return { media, truncated }
 }
 
 // Moves the playhead of the timeline's transport to a beat. Only when that transport plays the

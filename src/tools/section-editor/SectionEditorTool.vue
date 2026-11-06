@@ -15,7 +15,7 @@ import { formatTimecode } from '../../utils/timecode.js'
 import { BEAT_EPS, sectionIndexAt } from '../../utils/sections.js'
 import {
   buildSectionList, buildNoteOps, buildCueOps, summarize, normalizeCue, shownCue,
-  buildFill, fillErrors, buildReplace, DEFAULT_FILL, buildCueFill, DEFAULT_CUE_FILL,
+  buildFill, fillErrors, buildReplace, DEFAULT_FILL, buildCueFill, DEFAULT_CUE_FILL, usesMedia,
 } from './sectionPlan.js'
 import { isValidCue, CUE_MAX_LENGTH } from './cueNumbers.js'
 import { migrateSettings } from './migrate.js'
@@ -36,7 +36,10 @@ const GUI_ONLY = 'Only for the track open in the timeline'
 const trackKey = computed(() => snapshot.value?.track?.path ?? '')
 
 const { draft, list, counts, hasDraft, setNote, setCue, revertPart, revertRow, keepMine, discard: discardDraft } = useSectionDraft(snapshot, trackKey)
-const { layerEntries, openLayers, layerCounts, layerButtonTitle, loadLayers, toggleLayers, layerPanel, layerText } = useSectionLayers(snapshot, trackKey, list)
+const {
+  layerEntries, openLayers, layerCounts, layerButtonTitle, loadLayers, toggleLayers, layerPanel, layerText,
+  mediaEntries, loadMedia, retryMedia,
+} = useSectionLayers(snapshot, trackKey, list)
 
 // Filtering hides rows with neither a cue nor a note: only text can match. Layer names and media
 // count too, for the sections whose layers were already read.
@@ -179,10 +182,30 @@ function removeSelected(what) {
 // Fill the notes of the selected rows from a template.
 const fill = useToolSettings('section-editor', DEFAULT_FILL)
 const fillErrorList = computed(() => fillErrors(fill))
-const fillPlan = computed(() => buildFill(selectedRows.value, fill))
+const fillPlan = computed(() => buildFill(selectedRows.value, fill, (row) => mediaEntries.value[row.key]?.media))
+
+// {media}: while the form is open with the token, the media of the selected sections not read yet
+// is read from Designer (one bounded script), and again after a refresh drops it.
+const mediaWanted = computed(() => openAction.value === 'notes' && usesMedia(fill))
+const mediaRows = computed(() => (mediaWanted.value ? selectedRows.value.filter((r) => r.atSectionStart) : []))
+watch(
+  () => mediaRows.value.filter((r) => !mediaEntries.value[r.key]).map((r) => r.key).join(),
+  (missing) => {
+    if (missing) loadMedia(mediaRows.value)
+  },
+  { immediate: true },
+)
+const mediaStatus = computed(() => {
+  const entries = mediaRows.value.map((r) => mediaEntries.value[r.key])
+  return {
+    loading: entries.some((e) => !e || e.loading),
+    error: entries.find((e) => e?.error)?.error ?? '',
+  }
+})
+const canFill = computed(() => !fillErrorList.value.length && fillPlan.value.length > 0 && !(mediaWanted.value && mediaStatus.value.loading))
 
 function applyFill() {
-  if (fillErrorList.value.length || !fillPlan.value.length) return
+  if (!canFill.value) return
   for (const { row, text } of fillPlan.value) setNote(row, text)
   openAction.value = ''
 }
@@ -648,11 +671,19 @@ async function apply() {
       title="Fill notes"
       :count="selectedRows.length"
       :apply-label="`Fill (${fillPlan.length})`"
-      :apply-disabled="!!fillErrorList.length || !fillPlan.length"
+      :apply-disabled="!canFill"
       @close="openAction = ''"
       @apply="applyFill"
     >
-      <NoteFillForm :settings="fill" :plan="fillPlan" :errors="fillErrorList" :rows="selectedRows" @submit="applyFill" />
+      <NoteFillForm
+        :settings="fill"
+        :plan="fillPlan"
+        :errors="fillErrorList"
+        :rows="selectedRows"
+        :media="mediaWanted ? mediaStatus : null"
+        @submit="applyFill"
+        @retry-media="retryMedia"
+      />
     </PopPanel>
 
     <footer class="action-bar">

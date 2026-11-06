@@ -7,13 +7,15 @@ import { normalizeNote, FILL_TOKENS } from './sectionPlan.js'
 
 // The Fill notes form. settings is the reactive DEFAULT_FILL object of the tool; plan is buildFill()
 // output and errors fillErrors() output for it; rows are the selected rows. Enter applies.
+// media: { loading, error } of the {media} read while the template uses it, else null.
 const props = defineProps({
   settings: { type: Object, required: true },
   plan: { type: Array, required: true },
   errors: { type: Array, required: true },
   rows: { type: Array, required: true },
+  media: { type: Object, default: null },
 })
-defineEmits(['submit'])
+defineEmits(['submit', 'retry-media'])
 
 const EXISTING_OPTIONS = [
   { value: 'overwrite', label: 'Overwrite', title: 'Replace notes that already have text' },
@@ -37,7 +39,9 @@ const preview = computed(() => {
 const emptyReason = computed(() =>
   s.existing === 'skip' && props.rows.every((r) => r.text && r.action !== 'remove')
     ? 'Nothing to fill: every selected row has a note and Skip is on'
-    : 'Nothing to fill: {cue} or {text} is empty in the selected rows',
+    : props.media
+      ? 'Nothing to fill: no media in the selected sections, or {cue} / {text} is empty'
+      : 'Nothing to fill: {cue} or {text} is empty in the selected rows',
 )
 </script>
 
@@ -69,6 +73,11 @@ const emptyReason = computed(() =>
     <label class="label">Rows with a note</label>
     <SegmentedControl v-model="s.existing" :options="EXISTING_OPTIONS" />
     <p v-if="errors.length" class="error">{{ errors[0] }}</p>
+    <p v-else-if="media?.error" class="error media-error" :title="media.error">
+      <span class="error-text">Media not read: {{ media.error }}</span>
+      <button type="button" class="link-btn" @click="$emit('retry-media')">Retry</button>
+    </p>
+    <p v-else-if="media?.loading" class="preview">Reading media from Designer...</p>
     <p v-else class="preview" :title="preview">{{ plan.length ? preview : emptyReason }}</p>
   </div>
 </template>
@@ -132,5 +141,34 @@ const emptyReason = computed(() =>
 }
 .error {
   color: #ef4444;
+}
+.media-error {
+  display: flex;
+  gap: 8px;
+}
+.error-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.link-btn {
+  flex: none;
+  padding: 0;
+  background: none;
+  border: none;
+  border-radius: 4px;
+  color: #d4d4d4;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  transition: color 0.2s ease;
+}
+.link-btn:hover {
+  color: #f2f2f2;
+}
+.link-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #0a84ff;
 }
 </style>

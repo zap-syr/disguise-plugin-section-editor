@@ -149,6 +149,18 @@ describe('buildFill', () => {
     const fill = buildFill(rows, { ...DEFAULT_FILL, existing: 'skip' })
     expect(fill.some((f) => f.row.beat === 0 || f.row.beat === 90)).toBe(false)
   })
+
+  it('fills {media} and skips rows without media; the counter has no gaps', () => {
+    const rows = buildSectionList(snapshot).rows.filter((r) => r.atSectionStart)
+    const media = { 0: 'intro.mov', 120: '  loop\n.mov ', 240: null }
+    const fill = buildFill(rows, { ...DEFAULT_FILL, template: '{n} {media}' }, (row) => media[row.key])
+    expect(fill.map((f) => [f.row.beat, f.text])).toEqual([[0, '1 intro.mov'], [120, '2 loop .mov']])
+  })
+
+  it('ignores media when the template has no {media}', () => {
+    const rows = buildSectionList(snapshot).rows.filter((r) => r.atSectionStart)
+    expect(buildFill(rows, { ...DEFAULT_FILL, template: 'S{s}' }, () => '')).toHaveLength(5)
+  })
 })
 
 describe('buildReplace', () => {

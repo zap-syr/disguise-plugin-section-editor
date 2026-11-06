@@ -1,6 +1,6 @@
 import { computed, reactive, watch } from 'vue'
 import { buildSectionList, sectionRange, countLayers, layerSummary, beatToSeconds } from './sectionPlan.js'
-import { readSectionLayers } from './sectionEditorService.js'
+import { readSectionLayers, readSectionsMedia } from './sectionEditorService.js'
 import { slotOf } from './useSectionDraft.js'
 
 // Layers of a section: counts from the snapshot's layer spans, details read on demand when a row
@@ -52,9 +52,38 @@ export function useSectionLayers(snapshot, trackKey, list) {
     if (!layerEntries.value[row.key]) loadLayers(row)
   }
 
+  // --- Media of the top playing layer per section, for the {media} token of Fill notes ---
+
+  const mediaByTrack = reactive({}) // track -> row key -> { media } | { loading } | { error }
+  const mediaEntries = computed(() => mediaByTrack[trackKey.value] ?? {})
+
+  // Reads the media of the given section rows that are not read yet, in one bounded script (chunked).
+  async function loadMedia(rows) {
+    const s = snapshot.value
+    if (!s?.track) return
+    const track = s.track.path
+    const entries = slotOf(mediaByTrack, track)
+    const todo = rows.map((row) => ({ row, range: sectionRange(s, row) })).filter((t) => t.range && !entries[t.row.key])
+    if (!todo.length) return
+    for (const t of todo) entries[t.row.key] = { loading: true }
+    try {
+      const { media } = await readSectionsMedia(track, todo.map((t) => [t.range.startBeat, t.range.endBeat]))
+      todo.forEach((t, i) => (entries[t.row.key] = { media: media[i] ?? '' }))
+    } catch (e) {
+      for (const t of todo) entries[t.row.key] = { error: e.message }
+    }
+  }
+
+  // Drops failed reads, so they are read again.
+  function retryMedia() {
+    const entries = mediaByTrack[trackKey.value] ?? {}
+    for (const [key, e] of Object.entries(entries)) if (e.error) delete entries[key]
+  }
+
   // A refresh (focus, button, track change, Apply) may follow changes on the timeline: the cached
-  // details are dropped and the open sections read again.
+  // details and media are dropped and the open sections read again.
   watch(snapshot, (s) => {
+    if (s?.track && mediaByTrack[s.track.path]) mediaByTrack[s.track.path] = {}
     const entries = s?.track && layersByTrack[s.track.path]
     if (!entries) return
     const open = openByTrack[s.track.path] ?? {}
@@ -77,5 +106,8 @@ export function useSectionLayers(snapshot, trackKey, list) {
     return (layerEntries.value[row.key]?.layers ?? []).map((l) => `${l.name}\n${l.media ?? ''}`).join('\n')
   }
 
-  return { layerEntries, openLayers, layerCounts, layerButtonTitle, loadLayers, toggleLayers, layerPanel, layerText }
+  return {
+    layerEntries, openLayers, layerCounts, layerButtonTitle, loadLayers, toggleLayers, layerPanel, layerText,
+    mediaEntries, loadMedia, retryMedia,
+  }
 }
