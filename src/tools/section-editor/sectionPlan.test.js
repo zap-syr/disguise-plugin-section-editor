@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildSectionList, buildNoteOps, buildCueOps, summarize, settledParts, buildFill, buildCueFill, buildReplace,
   sectionRange, countLayers, layerSummary, layerBar, moduleLabel, normalizeNote, normalizeCue,
-  DEFAULT_FILL, DEFAULT_CUE_FILL,
+  DEFAULT_FILL, DEFAULT_CUE_FILL, matchesQuick,
 } from './sectionPlan.js'
 
 // 5 sections of 60 beats (30 s each), cues on 0, 60 (with float noise) and 150 (off a section start),
@@ -160,6 +160,20 @@ describe('buildFill', () => {
   it('ignores media when the template has no {media}', () => {
     const rows = buildSectionList(snapshot).rows.filter((r) => r.atSectionStart)
     expect(buildFill(rows, { ...DEFAULT_FILL, template: 'S{s}' }, () => '')).toHaveLength(5)
+  })
+})
+
+describe('quick filters', () => {
+  it('No note and No cue look at Designer; Changed at the draft; all combine with AND', () => {
+    const draft = { 120: { beat: 120, seconds: 60, note: { text: 'New', original: '' } } }
+    const rows = buildSectionList(snapshot, draft).rows
+    const beats = (active) => rows.filter((r) => matchesQuick(r, active)).map((r) => r.beat)
+    // 120 has a note only in the draft: still "No note" until Apply.
+    expect(beats(['noNote'])).toEqual([60, 120, 150, 180, 240])
+    expect(beats(['noCue'])).toEqual([120, 180, 240])
+    expect(beats(['changed'])).toEqual([120])
+    expect(beats(['noNote', 'noCue', 'changed'])).toEqual([120])
+    expect(beats([])).toHaveLength(rows.length)
   })
 })
 

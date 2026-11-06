@@ -32,6 +32,7 @@ const info = computed(() => {
   return {
     sections: s.sections.length,
     cues: s.cues.length,
+    notes: s.notes.length,
     playhead: p
       ? `${formatTimecode(p.seconds, s.fps)}, section ${s.sections.length ? sectionIndexAt(s.sections, p.beat) + 1 : 0}`
       : inTimeline.value ? '-' : 'not in timeline',
@@ -62,6 +63,7 @@ function onRefresh() {
       <dl class="track-stats">
         <div><dt>Sections</dt><dd>{{ info.sections }}</dd></div>
         <div><dt>Cues</dt><dd>{{ info.cues }}</dd></div>
+        <div><dt>Notes</dt><dd>{{ info.notes }}</dd></div>
         <div class="optional-narrow" :title="info.playheadTitle"><dt>Playhead</dt><dd>{{ info.playhead }}</dd></div>
         <div class="optional"><dt>Selected</dt><dd>{{ info.selection }}</dd></div>
       </dl>
@@ -93,7 +95,8 @@ function onRefresh() {
   align-items: center;
   gap: 16px;
   height: 44px;
-  padding: 0 12px;
+  /* The tool's side padding, so the track picker lines up with the search field below. */
+  padding: 0 16px;
   border-bottom: 1px solid #2a2a2a;
   white-space: nowrap;
 }

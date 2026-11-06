@@ -180,6 +180,21 @@ export function settledParts(list, draft) {
   return settled
 }
 
+// --- Quick filters: show the gaps to fill, or the rows edited in the draft ---
+// No note / No cue look at Designer, not at the draft: a row filled in the draft stays shown (and
+// selected) until Apply. No cue only counts rows that can hold a cue (section starts).
+
+export const QUICK_FILTERS = [
+  { id: 'noNote', label: 'No note', title: 'Rows without a note in Designer', test: (r) => !r.current },
+  { id: 'noCue', label: 'No cue', title: 'Section starts without a cue in Designer', test: (r) => r.cue.editable && !r.cue.current },
+  { id: 'changed', label: 'Changed', title: 'Rows with edits not applied yet', test: (r) => !!(r.edited || r.cue.edited) },
+]
+
+// active: ids of the quick filters that are on; a row must pass all of them.
+export function matchesQuick(row, active) {
+  return QUICK_FILTERS.every((f) => !active.includes(f.id) || f.test(row))
+}
+
 // --- Fill the notes of the selected rows from a template ---
 
 export const DEFAULT_FILL = {

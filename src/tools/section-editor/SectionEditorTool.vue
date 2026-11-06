@@ -16,6 +16,7 @@ import { BEAT_EPS, sectionIndexAt } from '../../utils/sections.js'
 import {
   buildSectionList, buildNoteOps, buildCueOps, summarize, normalizeCue, shownCue,
   buildFill, fillErrors, buildReplace, DEFAULT_FILL, buildCueFill, DEFAULT_CUE_FILL, usesMedia,
+  QUICK_FILTERS, matchesQuick,
 } from './sectionPlan.js'
 import { isValidCue, CUE_MAX_LENGTH } from './cueNumbers.js'
 import { migrateSettings } from './migrate.js'
@@ -41,12 +42,30 @@ const {
   mediaEntries, loadMedia, retryMedia,
 } = useSectionLayers(snapshot, trackKey, list)
 
+// Quick filters (No note, No cue, Changed): ids of the ones that are on, combined with AND.
+const quick = ref([])
+const quickCounts = computed(() =>
+  Object.fromEntries(QUICK_FILTERS.map((f) => [f.id, list.value.rows.filter(f.test).length])),
+)
+
+// Icons of the quick filters, shown alone (with the count) in a medium or narrow window.
+const QUICK_ICONS = {
+  noNote: 'M6 4h12v16H6z M9 9h6 M9 13h4 M3 3l18 18',
+  noCue: 'M4 5h8l8 7-8 7H4z M3 3l18 18',
+  changed: 'M4 20h4L19 9l-4-4L4 16z M13 7l4 4',
+}
+
+function toggleQuick(id) {
+  quick.value = quick.value.includes(id) ? quick.value.filter((q) => q !== id) : [...quick.value, id]
+}
+
 // Filtering hides rows with neither a cue nor a note: only text can match. Layer names and media
 // count too, for the sections whose layers were already read.
 const visibleRows = computed(() => {
   const q = filter.value.trim().toLowerCase()
-  if (!q) return list.value.rows
-  return list.value.rows.filter((r) => {
+  const rows = quick.value.length ? list.value.rows.filter((r) => matchesQuick(r, quick.value)) : list.value.rows
+  if (!q) return rows
+  return rows.filter((r) => {
     const layers = layerText(r)
     if (r.action === 'empty' && r.cue.action === 'empty' && !layers) return false
     return `${r.text}\n${r.current ?? ''}\n${r.cue.text}\n${r.cue.current ?? ''}\n${layers}`.toLowerCase().includes(q)
@@ -386,14 +405,18 @@ async function apply() {
 
 <template>
   <div class="section-editor">
-    <div class="toolbar">
+    <!-- A grid: the search field and the Replace with field share the first column, so they keep
+         one width; the rest of the toolbar and the replace actions sit in the second. -->
+    <div class="top">
       <div class="filter">
         <TextField v-model="filter" clearable :placeholder="replaceOpen ? 'Find in notes' : 'Filter cues and notes'" :aria-label="replaceOpen ? 'Find' : 'Filter'" />
       </div>
+    <div class="toolbar">
       <button
         type="button"
         class="ghost icon-text"
         :class="{ active: replaceOpen }"
+        :aria-pressed="replaceOpen"
         title="Find and replace in the notes"
         aria-label="Find and replace"
         @click="replaceOpen = !replaceOpen"
@@ -401,23 +424,27 @@ async function apply() {
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h11l-3-3 M20 17H9l3 3" /></svg>
         <span class="btn-label">Replace</span>
       </button>
-      <template v-if="replaceOpen">
-        <div class="filter">
-          <TextField v-model="replacement" clearable placeholder="Replace with" aria-label="Replace with" />
-        </div>
+      <span class="group-label show-label">Show:</span>
+      <div class="seg" role="group" aria-label="Show">
         <button
+          v-for="f in QUICK_FILTERS"
+          :key="f.id"
           type="button"
-          class="ghost"
-          :disabled="!replacePlan.length"
-          :title="filter.trim() ? `Replace in ${selectedRows.length ? 'the selected' : 'the filtered'} notes; check and press Apply` : 'Type the text to find first'"
-          @click="applyReplace"
+          :class="{ on: quick.includes(f.id) }"
+          :aria-pressed="quick.includes(f.id)"
+          :aria-label="`${f.label} (${quickCounts[f.id]})`"
+          :title="`${f.label}: ${f.title}`"
+          @click="toggleQuick(f.id)"
         >
-          Replace all ({{ replacePlan.length }})
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="QUICK_ICONS[f.id]" /></svg>
+          <span class="seg-label">{{ f.label }}</span>
+          <span class="seg-count">{{ quickCounts[f.id] }}</span>
         </button>
-      </template>
+      </div>
+      <span class="spacer" />
       <button
         type="button"
-        class="ghost icon-text"
+        class="ghost icon-text action"
         :disabled="!isGuiTrack"
         :title="isGuiTrack ? 'Scroll to the row under the playhead' : GUI_ONLY"
         aria-label="Scroll to the playhead"
@@ -426,10 +453,10 @@ async function apply() {
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10 M12 2v4 M12 18v4 M2 12h4 M18 12h4" /></svg>
         <span class="btn-label">Playhead</span>
       </button>
-      <span class="select-label">Select:</span>
+      <span class="group-label select-label">Select:</span>
       <button
         type="button"
-        class="ghost icon-text"
+        class="ghost icon-text action"
         :disabled="!isGuiTrack"
         :title="isGuiTrack ? 'Select the rows inside the range or layers selected on the timeline' : GUI_ONLY"
         aria-label="Select from timeline"
@@ -440,7 +467,7 @@ async function apply() {
       </button>
       <button
         type="button"
-        class="ghost icon-text"
+        class="ghost icon-text action"
         :disabled="!isGuiTrack"
         :title="isGuiTrack ? 'Select from the section under the playhead to the end of the track' : GUI_ONLY"
         aria-label="Select from playhead"
@@ -449,7 +476,26 @@ async function apply() {
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18 M7 3h10l-5 5z" /></svg>
         <span class="btn-label">From playhead</span>
       </button>
-      <span v-if="snapshot?.track" class="count">{{ counts.cues }} cues, {{ counts.notes }} notes</span>
+    </div>
+
+    <!-- Replace opens its own line under the search field, so the toolbar never moves. -->
+    <template v-if="replaceOpen">
+      <div class="filter">
+        <TextField v-model="replacement" clearable placeholder="Replace with" aria-label="Replace with" />
+      </div>
+      <div class="replace-actions">
+        <button
+          type="button"
+          class="ghost"
+          :disabled="!replacePlan.length"
+          :title="filter.trim() ? '' : 'Type the text to find first'"
+          @click="applyReplace"
+        >
+          Replace all ({{ replacePlan.length }})
+        </button>
+        <span class="replace-hint">In the {{ selectedRows.length ? 'selected' : 'shown' }} notes; check and press Apply</span>
+      </div>
+    </template>
     </div>
 
     <div ref="tableWrap" class="table-wrap scrollable" :class="{ 'has-bar': selectedRows.length }">
@@ -634,7 +680,10 @@ async function apply() {
       <div v-else class="empty-state">
         <template v-if="!snapshot">No track data</template>
         <template v-else-if="list.errors.length">{{ list.errors[0] }}</template>
-        <template v-else-if="filter.trim()">No cues or notes match the filter</template>
+        <p v-else-if="filter.trim() || quick.length" class="empty-filters">
+          No rows match the filters.
+          <button type="button" class="link-btn" @click="quick = []; filter = ''">Clear filters</button>
+        </p>
         <template v-else>No sections, cues or notes on this track</template>
       </div>
     </div>
@@ -724,28 +773,103 @@ async function apply() {
   height: 100%;
   min-height: 0;
 }
-.toolbar {
+/* Left: what the table shows (search, Replace, Show filters). Right: actions on Designer and the
+   selection. The first column holds the search and Replace with fields: 260px, giving up width
+   down to 120px before the buttons in the second column would have to. */
+.top {
+  display: grid;
+  grid-template-columns: minmax(120px, 260px) minmax(min-content, 1fr);
+  align-items: center;
+  gap: 8px 10px;
+  padding: 12px 16px 8px;
+}
+.toolbar,
+.replace-actions {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 12px 16px 8px;
-}
-.filter {
-  flex: 0 1 260px;
   min-width: 0;
 }
-.select-label {
+.filter {
+  min-width: 0;
+}
+.spacer {
+  flex: 1 0 0;
+}
+.group-label {
   flex: none;
   margin-left: 6px;
   color: #888888;
   font-size: 11px;
 }
-.count {
-  margin-left: auto;
-  color: #9c9c9c;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
+/* Show filters: one joined group, the height and corners of the other toolbar buttons. */
+.seg {
+  flex: none;
+  display: inline-flex;
+  height: 30px;
+  box-sizing: border-box;
+  border: 1px solid #333333;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.seg button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  background: transparent;
+  border: none;
+  border-left: 1px solid #333333;
+  color: #aeaeae;
+  font: inherit;
+  font-size: 12px;
   white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+.seg button:first-child {
+  border-left: none;
+}
+.seg button:hover {
+  background: #1f1f1f;
+  color: #ffffff;
+}
+.seg button.on {
+  background: rgba(10, 132, 255, 0.15);
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px #0a84ff;
+}
+.seg button:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px #0a84ff;
+}
+.seg svg {
+  display: none;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.seg-count {
+  color: #9c9c9c;
+  font-variant-numeric: tabular-nums;
+}
+.seg button.on .seg-count {
+  color: #ffffff;
+}
+/* Zero width of its own, so a long hint never widens the grid column; it takes what is left. */
+.replace-hint {
+  flex: 1 1 0;
+  width: 0;
+  overflow: hidden;
+  color: #888888;
+  font-size: 11px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .ghost {
   flex: none;
@@ -888,8 +1012,11 @@ async function apply() {
 .col-layers {
   width: 76px;
 }
-.section-table td.layers-cell {
+/* Right-aligned: the button keeps its distance from the edge in the full and the compact table. */
+.section-table td.layers-cell,
+.section-table th.col-layers {
   padding: 0 6px;
+  text-align: right;
 }
 .section-table tbody tr.open {
   background: rgba(255, 255, 255, 0.03);
@@ -1139,6 +1266,11 @@ tr:hover .icon-btn.hover-only:disabled {
   font-size: 12px;
   text-align: center;
 }
+.empty-filters {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+}
 /* Under the selection bar (z-index 4) and its menu: a click anywhere else closes the menu. */
 .menu-backdrop {
   position: absolute;
@@ -1250,11 +1382,29 @@ tr:hover .icon-btn.hover-only:disabled {
   background: #555555;
 }
 
-/* Medium width: the toolbar keeps only icons for Replace and the selection buttons. */
-@container sections (max-width: 820px) {
-  .icon-text .btn-label,
+/* Below the width of the fully labelled toolbar (~1050px): the actions on the right keep only their
+   icons and the Select label hides; the search side keeps its labels. */
+@container sections (max-width: 1100px) {
+  .toolbar .action .btn-label,
   .select-label {
     display: none;
+  }
+}
+
+/* Medium width: every toolbar button keeps only its icon (the filters keep their count too), the
+   group labels hide, and the toolbar fits one row. */
+@container sections (max-width: 820px) {
+  .icon-text .btn-label,
+  .group-label,
+  .seg-label {
+    display: none;
+  }
+  .seg svg {
+    display: block;
+  }
+  .seg button {
+    gap: 5px;
+    padding: 0 8px;
   }
   .col-changes {
     width: 120px;
@@ -1265,24 +1415,21 @@ tr:hover .icon-btn.hover-only:disabled {
   }
 }
 
-/* Narrow window (down to 560x420): compact columns and buttons. The selection bar and the Fill
-   cues sheet adapt in their own components. */
-@container sections (max-width: 600px) {
-  .toolbar {
-    gap: 8px;
-    padding: 8px 12px;
-  }
-  .table-wrap {
-    padding: 0 8px 8px;
-  }
+/* Compact table: the full columns take ~570px, so below 760px Note would be squeezed under ~160px.
+   The compact ones take ~370px. The layers button keeps its size, only the chevron hides.
+   Paddings around the toolbar, table and action bar stay the same at every width (down to 560px),
+   so nothing shifts when a breakpoint is crossed. The selection bar and the Fill cues sheet adapt
+   in their own components. */
+@container sections (max-width: 760px) {
   .section-table th,
   .section-table td {
     padding-left: 6px;
     padding-right: 6px;
   }
+  /* Same left padding as the full table, so the checkboxes do not move when it switches. */
   .section-table .check {
     width: 30px;
-    padding: 0 2px 0 8px;
+    padding: 0 2px 0 10px;
   }
   .num {
     width: 30px;
@@ -1305,15 +1452,9 @@ tr:hover .icon-btn.hover-only:disabled {
   .col-tools {
     width: 48px;
   }
+  /* The layers cell keeps its padding, so the button stays at the same distance from the edge. */
   .col-layers {
-    width: 46px;
-  }
-  .section-table td.layers-cell {
-    padding: 0 2px;
-  }
-  .layers-btn {
-    gap: 3px;
-    padding: 0 5px;
+    width: 56px;
   }
   .layers-btn svg.chevron {
     display: none;
@@ -1321,9 +1462,6 @@ tr:hover .icon-btn.hover-only:disabled {
   .badge {
     margin-right: 2px;
     padding: 2px 4px;
-  }
-  .action-bar {
-    padding: 0 12px;
   }
 }
 </style>
