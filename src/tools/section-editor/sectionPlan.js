@@ -198,11 +198,44 @@ export function matchesQuick(row, active) {
 // --- Fill the notes of the selected rows from a template ---
 
 export const DEFAULT_FILL = {
+  mode: 'template', // 'template' | 'paste'
   template: 'Panel {n}',
   start: 1,
   step: 1,
   digits: 1,
   existing: 'overwrite', // 'overwrite' | 'skip'
+}
+
+// --- Paste list: one pasted line per selected row, in order (a running order copied from a
+// spreadsheet) ---
+
+// Lines of pasted text. Cells of a multi-column copy (tab separated) are joined with a space; the
+// empty lines a spreadsheet adds at the end are dropped, the ones in between are kept.
+export function parseList(text) {
+  const lines = String(text ?? '')
+    .split(/\r\n|\r|\n/)
+    .map((line) => normalizeNote(line.replace(/\t+/g, ' ')))
+  while (lines.length && !lines.at(-1)) lines.pop()
+  return lines
+}
+
+// Line i goes to row i (rows in beat order). An empty line leaves its row as it is but still takes
+// its place, so the list stays aligned with the rows. Returns { items: [{ row, text }] for the rows
+// to change, lines, extra (lines without a row), short (rows without a line) }.
+export function buildPasteFill(rows, text) {
+  const lines = parseList(text)
+  const items = []
+  rows.forEach((row, i) => {
+    const line = lines[i]
+    const shown = row.action === 'remove' ? '' : row.text
+    if (line && line !== shown) items.push({ row, text: line })
+  })
+  return {
+    items,
+    lines: lines.length,
+    extra: Math.max(0, lines.length - rows.length),
+    short: lines.length ? Math.max(0, rows.length - lines.length) : 0,
+  }
 }
 
 export const FILL_TOKENS = [

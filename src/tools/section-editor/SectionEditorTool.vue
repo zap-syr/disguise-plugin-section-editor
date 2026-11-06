@@ -16,7 +16,7 @@ import { BEAT_EPS, sectionIndexAt } from '../../utils/sections.js'
 import {
   buildSectionList, buildNoteOps, buildCueOps, summarize, normalizeCue, shownCue,
   buildFill, fillErrors, buildReplace, DEFAULT_FILL, buildCueFill, DEFAULT_CUE_FILL, usesMedia,
-  QUICK_FILTERS, matchesQuick,
+  QUICK_FILTERS, matchesQuick, buildPasteFill,
 } from './sectionPlan.js'
 import { isValidCue, CUE_MAX_LENGTH } from './cueNumbers.js'
 import { migrateSettings } from './migrate.js'
@@ -241,9 +241,15 @@ const fill = useToolSettings('section-editor', DEFAULT_FILL)
 const fillErrorList = computed(() => fillErrors(fill))
 const fillPlan = computed(() => buildFill(selectedRows.value, fill, (row) => mediaEntries.value[row.key]?.media))
 
+// Paste list mode: one pasted line per selected row. The text is not saved, and cleared after Fill.
+const isPaste = computed(() => fill.mode === 'paste')
+const pasteText = ref('')
+const pastePlan = computed(() => buildPasteFill(selectedRows.value, pasteText.value))
+const fillItems = computed(() => (isPaste.value ? pastePlan.value.items : fillPlan.value))
+
 // {media}: while the form is open with the token, the media of the selected sections not read yet
 // is read from Designer (one bounded script), and again after a refresh drops it.
-const mediaWanted = computed(() => openAction.value === 'notes' && usesMedia(fill))
+const mediaWanted = computed(() => openAction.value === 'notes' && !isPaste.value && usesMedia(fill))
 const mediaRows = computed(() => (mediaWanted.value ? selectedRows.value.filter((r) => r.atSectionStart) : []))
 watch(
   () => mediaRows.value.filter((r) => !mediaEntries.value[r.key]).map((r) => r.key).join(),
@@ -259,11 +265,16 @@ const mediaStatus = computed(() => {
     error: entries.find((e) => e?.error)?.error ?? '',
   }
 })
-const canFill = computed(() => !fillErrorList.value.length && fillPlan.value.length > 0 && !(mediaWanted.value && mediaStatus.value.loading))
+const canFill = computed(() =>
+  isPaste.value
+    ? pastePlan.value.items.length > 0
+    : !fillErrorList.value.length && fillPlan.value.length > 0 && !(mediaWanted.value && mediaStatus.value.loading),
+)
 
 function applyFill() {
   if (!canFill.value) return
-  for (const { row, text } of fillPlan.value) setNote(row, text)
+  for (const { row, text } of fillItems.value) setNote(row, text)
+  if (isPaste.value) pasteText.value = ''
   openAction.value = ''
 }
 
@@ -757,14 +768,16 @@ async function apply() {
       v-if="openAction === 'notes'"
       title="Fill notes"
       :count="selectedRows.length"
-      :apply-label="`Fill (${fillPlan.length})`"
+      :apply-label="`Fill (${fillItems.length})`"
       :apply-disabled="!canFill"
       @close="openAction = ''"
       @apply="applyFill"
     >
       <NoteFillForm
         :settings="fill"
+        v-model:paste-text="pasteText"
         :plan="fillPlan"
+        :paste-plan="pastePlan"
         :errors="fillErrorList"
         :rows="selectedRows"
         :media="mediaWanted ? mediaStatus : null"

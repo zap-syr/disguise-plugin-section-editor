@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildSectionList, buildNoteOps, buildCueOps, summarize, settledParts, buildFill, buildCueFill, buildReplace,
   sectionRange, countLayers, layerSummary, layerBar, moduleLabel, normalizeNote, normalizeCue,
-  DEFAULT_FILL, DEFAULT_CUE_FILL, matchesQuick,
+  DEFAULT_FILL, DEFAULT_CUE_FILL, matchesQuick, parseList, buildPasteFill,
 } from './sectionPlan.js'
 
 // 5 sections of 60 beats (30 s each), cues on 0, 60 (with float noise) and 150 (off a section start),
@@ -160,6 +160,23 @@ describe('buildFill', () => {
   it('ignores media when the template has no {media}', () => {
     const rows = buildSectionList(snapshot).rows.filter((r) => r.atSectionStart)
     expect(buildFill(rows, { ...DEFAULT_FILL, template: 'S{s}' }, () => '')).toHaveLength(5)
+  })
+})
+
+describe('paste list', () => {
+  const rows = buildSectionList(snapshot).rows // 0 Intro, 60, 90 Mid, 120, 150, 180, 240
+
+  it('parses spreadsheet text: CRLF, tabs, trailing empty lines', () => {
+    expect(parseList('Opening\r\nAct 1\tLoud\r\n\r\nFinale\r\n\r\n')).toEqual(['Opening', 'Act 1 Loud', '', 'Finale'])
+    expect(parseList('')).toEqual([])
+  })
+
+  it('maps line i to row i, keeps rows for empty or equal lines, counts the mismatch', () => {
+    const plan = buildPasteFill(rows.slice(0, 4), 'Intro\n\nNew mid\nFour\nFive')
+    expect(plan.items.map((i) => [i.row.beat, i.text])).toEqual([[90, 'New mid'], [120, 'Four']])
+    expect(plan).toMatchObject({ lines: 5, extra: 1, short: 0 })
+    expect(buildPasteFill(rows, 'One\nTwo')).toMatchObject({ lines: 2, extra: 0, short: 5 })
+    expect(buildPasteFill(rows, '')).toMatchObject({ items: [], short: 0 })
   })
 })
 
