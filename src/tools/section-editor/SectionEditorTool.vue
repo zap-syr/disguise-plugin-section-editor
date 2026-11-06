@@ -1048,13 +1048,14 @@ async function apply() {
   width: 56px;
 }
 .col-layers {
-  width: 76px;
+  width: 88px;
 }
-/* Right-aligned: the button keeps its distance from the edge in the full and the compact table. */
+/* Centred: the header sits over the buttons, which differ in width (count, chevron). */
 .section-table td.layers-cell,
 .section-table th.col-layers {
-  padding: 0 6px;
-  text-align: right;
+  padding-left: 8px;
+  padding-right: 8px;
+  text-align: center;
 }
 .section-table tbody tr.open {
   background: rgba(255, 255, 255, 0.03);
@@ -1453,12 +1454,12 @@ tr:hover .icon-btn.hover-only:disabled {
   }
 }
 
-/* Compact table: the full columns take ~570px, so below 760px Note would be squeezed under ~160px.
+/* Compact table: the full columns take ~580px, so below 780px Note would be squeezed under ~170px.
    The compact ones take ~370px. The layers button keeps its size, only the chevron hides.
    Paddings around the toolbar, table and action bar stay the same at every width (down to 560px),
    so nothing shifts when a breakpoint is crossed. The selection bar and the Fill cues sheet adapt
    in their own components. */
-@container sections (max-width: 760px) {
+@container sections (max-width: 780px) {
   .section-table th,
   .section-table td {
     padding-left: 6px;
@@ -1490,9 +1491,9 @@ tr:hover .icon-btn.hover-only:disabled {
   .col-tools {
     width: 48px;
   }
-  /* The layers cell keeps its padding, so the button stays at the same distance from the edge. */
+  /* Fits the button without its chevron (~43px) and the cell padding. */
   .col-layers {
-    width: 56px;
+    width: 60px;
   }
   .layers-btn svg.chevron {
     display: none;
