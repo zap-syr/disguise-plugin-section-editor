@@ -35,7 +35,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="app">
-    <ToolRail :tools="tools" :active-id="activeId" @select="selectTool" />
+    <!-- The rail only switches tools: with a single tool it is hidden. -->
+    <ToolRail v-if="tools.length > 1" :tools="tools" :active-id="activeId" @select="selectTool" />
     <div class="workspace">
       <TrackBar />
       <main class="tool-host">
