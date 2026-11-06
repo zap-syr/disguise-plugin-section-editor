@@ -346,6 +346,7 @@ const barStyle = (bar) => ({
   place-items: center;
   width: 22px;
   height: 22px;
+  padding: 0;
   border: none;
   border-radius: 4px;
   background: transparent;

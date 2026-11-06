@@ -1379,6 +1379,8 @@ async function apply() {
   width: 22px;
   height: 22px;
   margin-left: 2px;
+  /* No browser button padding: it would push the 14px icon off centre. */
+  padding: 0;
   vertical-align: middle;
   border: none;
   border-radius: 4px;
