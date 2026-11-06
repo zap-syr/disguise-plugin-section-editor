@@ -60,7 +60,6 @@ function toggleCollapsed() {
   flex-direction: column;
   width: 168px;
   border-right: 1px solid #2a2a2a;
-  background: #1a1a1a;
   transition: width 0.2s ease;
 }
 .tool-list {

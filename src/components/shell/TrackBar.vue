@@ -90,7 +90,6 @@ function onRefresh() {
   gap: 16px;
   height: 44px;
   padding: 0 12px;
-  background: #1a1a1a;
   border-bottom: 1px solid #2a2a2a;
   white-space: nowrap;
 }

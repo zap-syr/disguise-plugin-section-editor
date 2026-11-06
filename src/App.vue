@@ -46,7 +46,6 @@ onBeforeUnmount(() => window.removeEventListener('focus', onFocus))
 .app {
   display: flex;
   height: 100vh;
-  background: #1a1a1a;
 }
 .workspace {
   display: flex;

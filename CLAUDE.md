@@ -44,4 +44,4 @@ Generic helpers live in `src/utils/` (timecode formatting, section lookup with `
 ## Conventions
 
 - All UI text in English, ASCII only (no em dashes, ellipses or arrow characters).
-- Styling is plain scoped CSS with hardcoded hex colors in a dark theme (no CSS variables, no Tailwind); the `disguise:disguise-css` skill has the palette and component recipes, and `disguise:disguise-api` covers the Designer APIs.
+- Styling is plain scoped CSS with hardcoded hex colors in a dark theme (no CSS variables, no Tailwind). The one exception is `--window-alpha` in `src/style.css`: inside the Designer plugin window (`main.js` sets `html.transparent-window` for a top-level page opened with `?director=`; `?transparent=1|0` forces it) the `body` background is `rgba(26, 26, 26, var(--window-alpha))` so Designer's blurred background shows through, while a browser gets solid #1a1a1a; and the shell and tool panels stay transparent on top of it (no #1a1a1a fills, translucent row tints); the `disguise:disguise-css` skill has the palette and component recipes, and `disguise:disguise-api` covers the Designer APIs.

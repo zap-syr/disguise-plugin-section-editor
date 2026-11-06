@@ -1133,7 +1133,8 @@ async function apply() {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: #1a1a1a;
+  /* Nearly solid: rows scrolling under the sticky header must not show through. */
+  background: rgba(26, 26, 26, 0.92);
   color: #888888;
   font-size: 10px;
   font-weight: 700;
@@ -1152,8 +1153,9 @@ async function apply() {
 .section-table tbody tr {
   transition: background 0.15s ease;
 }
+/* Row tints are translucent, so the window background shows through them. */
 .section-table tbody tr:hover {
-  background: #242424;
+  background: rgba(255, 255, 255, 0.05);
 }
 .section-table tbody tr.selected {
   background: rgba(10, 132, 255, 0.1);
@@ -1193,7 +1195,7 @@ async function apply() {
   padding: 0 6px;
 }
 .section-table tbody tr.open {
-  background: #202020;
+  background: rgba(255, 255, 255, 0.03);
 }
 .section-table tbody tr.open.selected {
   background: rgba(10, 132, 255, 0.14);
@@ -1762,7 +1764,6 @@ tr:hover .icon-btn.hover-only:disabled {
   gap: 12px;
   height: 52px;
   padding: 0 16px;
-  background: #1a1a1a;
   border-top: 1px solid #2a2a2a;
 }
 .status {

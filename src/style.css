@@ -11,6 +11,14 @@ body,
   margin: 0;
 }
 
+/* The one CSS variable of the app: opacity of the window background inside Designer, 0 to 1.
+   Designer shows its blurred widget background through a transparent page (Alpha Backgrounds in
+   the plugin docs). 1 = solid. The shell and tool panels are transparent and take this background.
+   main.js sets .transparent-window only for the Designer plugin window; a browser gets solid. */
+:root {
+  --window-alpha: 0.5;
+}
+
 body {
   background: #1a1a1a;
   color: #d4d4d4;
@@ -18,6 +26,10 @@ body {
   font-size: 12px;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
+}
+
+.transparent-window body {
+  background: rgba(26, 26, 26, var(--window-alpha));
 }
 
 button,

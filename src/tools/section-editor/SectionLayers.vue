@@ -134,7 +134,7 @@ const barStyle = (bar) => ({
 .layers {
   margin: 6px 0 8px 36px;
   padding: 10px 12px 8px;
-  background: #151515;
+  background: rgba(0, 0, 0, 0.2);
   border: 1px solid #2a2a2a;
   border-radius: 6px;
   white-space: normal;
