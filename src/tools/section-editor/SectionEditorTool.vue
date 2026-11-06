@@ -27,12 +27,12 @@ import { useRowSelection } from './useRowSelection.js'
 
 migrateSettings()
 
-const { snapshot, loading, refresh } = useTimeline()
+const { snapshot, loading, refresh, trackPath } = useTimeline()
 const { show: showToast } = useToast()
 const applying = ref(false)
 const filter = ref('')
 
-const { playhead, inTimeline: isGuiTrack } = usePlayhead()
+const { playhead, inTimeline: isGuiTrack, live } = usePlayhead()
 const GUI_ONLY = 'Only for the track open in the timeline'
 const trackKey = computed(() => snapshot.value?.track?.path ?? '')
 
@@ -140,8 +140,46 @@ const playheadKey = computed(() => {
 const flashKey = ref('')
 let flashTimer = 0
 
-// Scrolls to the row under the playhead and flashes it.
-async function scrollToPlayhead() {
+// The track the playhead is on: live from the selected transport, else the timeline track of the
+// last snapshot.
+const playheadTrack = computed(() => live.value?.trackPath || snapshot.value?.guiTrackPath || '')
+
+// Resolves once the snapshot shows the given track, or after a timeout.
+function snapshotOf(path, timeoutMs = 3000) {
+  if (snapshot.value?.track?.path === path) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      stop()
+      resolve(false)
+    }, timeoutMs)
+    const stop = watch(snapshot, (s) => {
+      if (s?.track?.path !== path) return
+      clearTimeout(timer)
+      stop()
+      resolve(true)
+    })
+  })
+}
+
+// Goes to the playhead: when another track is shown, switches to the playhead's track first (to
+// "Timeline track" when that is the one open in the timeline), then scrolls to the row under the
+// playhead and flashes it. Drafts are kept per track, so nothing is lost by switching.
+async function goToPlayhead() {
+  const target = playheadTrack.value
+  if (!target) {
+    showToast('No track is open in the timeline', 'error')
+    return
+  }
+  if (snapshot.value?.track?.path !== target) {
+    const follow = target === snapshot.value?.guiTrackPath ? '' : target
+    if (trackPath.value !== follow) trackPath.value = follow // the track change reads the snapshot
+    else if (!(await freshSnapshot())) return
+    if (!(await snapshotOf(target))) {
+      showToast('Could not open the playhead track, press Refresh', 'error')
+      return
+    }
+  }
+  await nextTick()
   const key = playheadKey.value
   if (!key) {
     showToast('No row at the playhead', 'error')
@@ -445,10 +483,10 @@ async function apply() {
       <button
         type="button"
         class="ghost icon-text action"
-        :disabled="!isGuiTrack"
-        :title="isGuiTrack ? 'Scroll to the row under the playhead' : GUI_ONLY"
-        aria-label="Scroll to the playhead"
-        @click="scrollToPlayhead"
+        :disabled="!playheadTrack"
+        :title="!playheadTrack ? 'No track is open in the timeline' : isGuiTrack ? 'Scroll to the row under the playhead' : 'Open the track the playhead is on and scroll to its row'"
+        aria-label="Go to the playhead"
+        @click="goToPlayhead"
       >
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10 M12 2v4 M12 18v4 M2 12h4 M18 12h4" /></svg>
         <span class="btn-label">Playhead</span>
