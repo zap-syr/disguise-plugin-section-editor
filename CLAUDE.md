@@ -14,7 +14,9 @@ A Disguise Designer (d3) web plugin: a Vue 3 + Vite single-page app that Designe
 - `npm run build` - production build into `dist/`.
 - `npm run preview` - serve the built `dist/`.
 
-There are no tests, linter or formatter configured.
+- `npm test` - Vitest unit tests (`*.test.js` next to the module) for the pure modules (`sectionPlan.js`, `cueNumbers.js`). Components and Designer scripts are checked by hand against a running Designer.
+
+There is no linter or formatter configured.
 
 ## Architecture
 
@@ -32,6 +34,8 @@ There are no tests, linter or formatter configured.
 - `*Tool.vue` - UI; reads `useTimeline()`, persists settings with `useToolSettings(toolId, DEFAULT_SETTINGS)` (localStorage, keys prefixed `disguise-toolkit:`, all access guarded by try/catch).
 - a pure planning module (`sectionPlan.js`) that turns snapshot + a per-track draft of edits into the rows to show and the operations to write, no I/O.
 - a service module (`sectionEditorService.js`) holding the Designer scripts.
+
+Section Editor layout: `SectionEditorTool.vue` holds the table, inline editing, Apply and the wiring; state lives in composables (`useSectionDraft.js` draft and rows, `useRowSelection.js` selection with drag-select, `useSectionLayers.js` layer counts and details); `SelectionBar.vue`, `PopPanel.vue` (popover shell, full-width sheet in a narrow window), `CueFillForm.vue`, `NoteFillForm.vue` and `SectionLayers.vue` are the pieces around it.
 
 Section Editor specifics: every edit goes to a draft keyed by `String(beat)` (`{ note?, cue? }`, each with the Designer text at the start of the edit to detect conflicts) and is written only on Apply, after a fresh read. Writes use the exact beats read from Designer (`noteAtBeat` / `tagAtBeat` match exactly). Per-track state lives in reactive maps; create a track's slot with `map[k] = {}` and read it back through the map, since `map[k] ??= {}` returns the plain object and later async changes to it do not update the view.
 
