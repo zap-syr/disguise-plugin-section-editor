@@ -2,8 +2,8 @@
 
 A set of small timeline utilities for Disguise Designer in one plugin window. Pick a tool, choose the track it works on, and check the preview before anything is written to the project.
 
-<!-- Screenshot: the Cue Tagger with settings and preview -->
-<!-- ![Cue Tagger](https://github.com/zap-syr/disguise-toolkit-plugin/blob/main/.github/aux-images/cue-tagger.png) -->
+<!-- Screenshot: the Section Editor with a section's layers open -->
+<!-- ![Section Editor](https://github.com/zap-syr/disguise-toolkit-plugin/blob/main/.github/aux-images/section-editor.png) -->
 
 ## Download
 
@@ -13,16 +13,19 @@ To install the plugin, follow the official Disguise documentation steps - [Insta
 
 ## Tools
 
-### Cue Tagger
+### Section Editor
 
-Writes cue tags on section starts of a track, with automatic numbering.
+One table of a track's sections with the cue tag and the note of each one side by side, and the layers that play in it.
 
-- **Range** - the selection on the timeline, a range of sections, from the playhead to the end, or the whole track. Tag every section or only every Nth one
-- **Numbering** - continue from the last cue tag before the range or start from your own number, in `X`, `X.Y` or `X.Y.Z` format with a chosen step
-- **Existing tags** - skip or overwrite them
-- **Preview** - shows the new cue of every section before writing. Exclude single sections, type a cue by hand, and see duplicate numbers at a glance
+- **Edit in place** - click a cue or a note to type it, Tab moves to the next row. Notes that are not on a section start are listed too
+- **Select rows** - drag over the checkboxes, Shift+click, or take the range selected on the timeline or everything from the playhead to the end
+- **Fill cues** - number the selected rows: continue from the last cue before them or start from your own number, in `X`, `X.Y` or `X.Y.Z` format, with a step, every Nth row, and existing cues kept or overwritten
+- **Fill notes** - write the selected notes from a template with a counter, the section number, the cue or the current text
+- **Remove** - cues only, notes only, or both from the selected rows
+- **Find and replace** in notes
+- **Layers** - see which layers play in a section: type, name, media, where they play inside it, muted and disabled ones, and groups. Use a layer's media name as the section's note in one click
 
-Changes can be undone with Ctrl+Z in Designer.
+Every change goes to a draft first: see what is new, changed or removed, revert single rows, and press Apply to write it. Cues and notes changed in Designer meanwhile are shown as conflicts and not overwritten. Changes can be undone with Ctrl+Z in Designer.
 
 ## Issues
 

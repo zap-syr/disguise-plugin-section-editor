@@ -3,6 +3,22 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+
+### Added
+- **Section Editor** - one table of a track's sections with cue tags and notes side by side:
+  - Click a cue or a note to edit it; Tab moves to the next row. Notes off section starts are listed too.
+  - Select rows by dragging over the checkboxes, Shift+click, the range selected on the timeline, or from the playhead to the end. Deselect with the button or Esc (Esc works when the plugin is open in a browser).
+  - Fill cues: numbering of the selected rows as in the Cue Tagger (continue or from a number, `X` / `X.Y` / `X.Y.Z`, step, every Nth row, keep or overwrite existing cues).
+  - Fill notes from a template with `{n}`, `{s}`, `{cue}` and `{text}`, and find and replace in notes.
+  - Remove cues, notes or both from the selected rows.
+  - All changes go to a draft with per-row revert and are written on Apply. Values changed in Designer meanwhile are shown as conflicts and not overwritten.
+  - Layers of a section: a counter on every section, and on click the layers that play in it with type, name, media, where they play inside the section, groups, and muted / disabled state. Use as note puts a layer's media name into the section's note.
+- The layout adapts to the narrow plugin window: compact columns and buttons, Fill cues as a full-width sheet.
+
+### Removed
+- **Cue Tagger** - its numbering is now Fill cues in the Section Editor. The saved tool choice and numbering settings move over.
+
 ## [1.0.0] - 2026-10-30
 
 ### Added

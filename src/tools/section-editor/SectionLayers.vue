@@ -301,38 +301,45 @@ const barStyle = (bar) => ({
   background: #222222;
   border-radius: 3px;
 }
+/* The bar colour is the border colour; muted hatches it, disabled keeps only the dashed outline. */
 .bar {
   position: absolute;
   top: 0;
   bottom: 0;
   box-sizing: border-box;
-  --bar: #5a5a5a;
-  background: var(--bar);
+  border: 1px solid #5a5a5a;
+  background-color: #5a5a5a;
 }
 .bar.video {
-  --bar: #2f6fb8;
+  border-color: #2f6fb8;
+  background-color: #2f6fb8;
 }
 .bar.bitmap {
-  --bar: #2b8a45;
+  border-color: #2b8a45;
+  background-color: #2b8a45;
 }
 .bar.notch {
-  --bar: #6e5296;
+  border-color: #6e5296;
+  background-color: #6e5296;
 }
 .bar.look {
-  --bar: #9a6514;
+  border-color: #9a6514;
+  background-color: #9a6514;
 }
 .bar.audio {
-  --bar: #9a8318;
+  border-color: #9a8318;
+  background-color: #9a8318;
 }
 .bar.group {
-  --bar: #444444;
+  border-color: #444444;
+  background-color: #444444;
 }
 .muted .bar {
-  background: repeating-linear-gradient(135deg, var(--bar) 0 4px, #222222 4px 8px);
+  background-image: repeating-linear-gradient(135deg, transparent 0 4px, #222222 4px 8px);
 }
 .disabled .bar {
-  background: transparent;
-  border: 1px dashed var(--bar);
+  border-style: dashed;
+  background-color: transparent;
 }
 .icon-btn {
   display: grid;
