@@ -11,13 +11,15 @@ const { toast } = useToast()
 </template>
 
 <style scoped>
+/* Bottom right, over Apply and Undo where most messages come from, clear of the selection bar and
+   the Fill popovers in the middle. Clicks pass through, so it never blocks a button under it. */
 .toast {
   position: fixed;
-  left: 50%;
+  right: 16px;
   bottom: 64px;
-  transform: translateX(-50%);
   z-index: 1000;
   max-width: min(520px, calc(100vw - 32px));
+  pointer-events: none;
   background: #242424;
   color: #dddddd;
   font-size: 12px;
@@ -37,6 +39,6 @@ const { toast } = useToast()
 .toast-enter-from,
 .toast-leave-to {
   opacity: 0;
-  transform: translate(-50%, 8px);
+  transform: translateY(8px);
 }
 </style>
