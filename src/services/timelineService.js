@@ -2,6 +2,8 @@ import { runScript, pyString } from './disguiseService.js'
 
 // Bounds for loops in Designer scripts: a script runs on the main thread and must never be unbounded.
 const MAX_TAG_WALK = 20000
+// Layers and groups visited per script, nested ones included.
+export const MAX_LAYER_WALK = 5000
 
 // Snapshot of one track: sections, cue tags, notes, and (for the track open in the timeline) playhead
 // and selection. Also lists all project tracks for the track picker.
@@ -116,6 +118,23 @@ def run():
         b = nb
         current_notes.append({"beat": b, "seconds": current_track.beatToTime(b), "text": current_track.noteAtBeat(b)})
 
+    # Extents of every layer (groups are walked, not listed), for the layer counts of sections:
+    # [tStart, tEnd, state], state 0 = plays, 1 = muted (itself or a parent group), 2 = disabled.
+    # A group's mute does not show in renderEnable of its children, so it is passed down here.
+    layer_spans = []
+    layer_budget = [${MAX_LAYER_WALK}]
+    def walk_layers(layers, muted):
+        for l in layers:
+            if layer_budget[0] <= 0:
+                return
+            layer_budget[0] -= 1
+            m = muted or not l.renderEnable
+            if type(l).__name__ == "GroupLayer":
+                walk_layers(list(l.layers), m)
+            else:
+                layer_spans.append([l.tStart, l.tEnd, 2 if not l.enabledIncludingParents else (1 if m else 0)])
+    walk_layers(list(current_track.layers), False)
+
     # Playhead and layer selection only exist for the track open in the timeline.
     layer_selection = None
     playhead_beat = None
@@ -146,6 +165,8 @@ def run():
         "sections": current_sections,
         "cues": current_cues,
         "notes": current_notes,
+        "layerSpans": layer_spans,
+        "layersTruncated": layer_budget[0] <= 0,
         "layerSelection": layer_selection,
     })
     return result

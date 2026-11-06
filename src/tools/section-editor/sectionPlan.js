@@ -80,7 +80,7 @@ export function buildSectionList(snapshot, draft = NO_DRAFT) {
     const item = slot(c.beat, null)
     item.cue = c.text
     item.cueBeat = c.beat
-    if (item.seconds == null) item.seconds = secondsAt(snapshot, c.beat)
+    if (item.seconds == null) item.seconds = beatToSeconds(snapshot, c.beat)
   }
   for (const [key, d] of Object.entries(draft)) {
     if (!items.has(key)) items.set(key, { key, beat: d.beat, seconds: d.seconds, note: null, cue: null })
@@ -128,7 +128,7 @@ export function buildSectionList(snapshot, draft = NO_DRAFT) {
 
 // Seconds of a beat that is not a section start, through the nearest section (cues read from
 // Designer come without seconds).
-function secondsAt(snapshot, beat) {
+export function beatToSeconds(snapshot, beat) {
   const { sections, track } = snapshot
   if (!sections.length) return 0
   const i = sectionIndexAt(sections, beat)
@@ -298,6 +298,55 @@ export function buildCueFill(selected, allRows, settings) {
     result.errors.push(`Cue number longer than ${CUE_MAX_LENGTH} characters`)
   }
   return result
+}
+
+// --- Layers that play in a section ---
+
+// [startBeat, endBeat) of the section a section-start row opens, or null for other rows.
+export function sectionRange(snapshot, row) {
+  if (!row.atSectionStart || !snapshot?.track) return null
+  const { sections } = snapshot
+  const i = sectionIndexAt(sections, row.beat)
+  return { startBeat: sections[i].beat, endBeat: i + 1 < sections.length ? sections[i + 1].beat : snapshot.track.lengthBeats }
+}
+
+// Counts from the snapshot's layer spans ([tStart, tEnd, state]); state 1 = muted, 2 = disabled.
+export function countLayers(spans, range) {
+  const count = { total: 0, muted: 0, disabled: 0 }
+  if (!spans || !range) return count
+  for (const [start, end, state] of spans) {
+    if (!(start < range.endBeat - EPS && end > range.startBeat + EPS)) continue
+    count.total++
+    if (state === 1) count.muted++
+    else if (state === 2) count.disabled++
+  }
+  return count
+}
+
+export function layerSummary(count) {
+  return [`${count.total} ${count.total === 1 ? 'layer' : 'layers'}`]
+    .concat(count.muted ? [`${count.muted} muted`] : [])
+    .concat(count.disabled ? [`${count.disabled} disabled`] : [])
+    .join(', ')
+}
+
+// "VideoModule" -> "VIDEO"; unknown modules keep their name.
+export function moduleLabel(type) {
+  return String(type || '').replace(/Module$/, '').toUpperCase() || '?'
+}
+
+// Where the layer plays inside the section, in % of it. before / after: it goes on past the edge.
+export function layerBar(layer, range) {
+  const span = range.endBeat - range.startBeat
+  const from = span > 0 ? ((layer.tStart - range.startBeat) / span) * 100 : 0
+  const to = span > 0 ? ((layer.tEnd - range.startBeat) / span) * 100 : 100
+  const left = Math.max(0, from)
+  return {
+    left,
+    width: Math.max(0.5, Math.min(100, to) - left),
+    before: layer.tStart < range.startBeat - EPS,
+    after: layer.tEnd > range.endBeat + EPS,
+  }
 }
 
 // --- Find and replace in notes (literal, case-insensitive like the filter) ---

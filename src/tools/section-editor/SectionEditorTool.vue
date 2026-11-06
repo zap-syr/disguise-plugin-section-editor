@@ -5,6 +5,7 @@ import CheckBox from '../../components/ui/CheckBox.vue'
 import NumberStepper from '../../components/ui/NumberStepper.vue'
 import SegmentedControl from '../../components/ui/SegmentedControl.vue'
 import CueFillForm from './CueFillForm.vue'
+import SectionLayers from './SectionLayers.vue'
 import { useTimeline } from '../../composables/useTimeline.js'
 import { useToast } from '../../composables/useToast.js'
 import { useToolSettings } from '../../composables/useToolSettings.js'
@@ -13,10 +14,11 @@ import { BEAT_EPS, sectionIndexAt } from '../../utils/sections.js'
 import {
   buildSectionList, buildNoteOps, buildCueOps, summarize, settledParts, normalizeNote, normalizeCue, shownCue, NO_DRAFT,
   buildFill, fillErrors, buildReplace, DEFAULT_FILL, FILL_TOKENS, buildCueFill, DEFAULT_CUE_FILL,
+  sectionRange, countLayers, layerSummary, beatToSeconds,
 } from './sectionPlan.js'
 import { isValidCue, CUE_MAX_LENGTH } from './cueNumbers.js'
 import { migrateSettings } from './migrate.js'
-import { writeNotes, writeCues, jumpToBeat } from './sectionEditorService.js'
+import { writeNotes, writeCues, jumpToBeat, readSectionLayers } from './sectionEditorService.js'
 
 migrateSettings()
 
@@ -34,8 +36,15 @@ const draftsByTrack = reactive({})
 const trackKey = computed(() => snapshot.value?.track?.path ?? '')
 const draft = computed(() => draftsByTrack[trackKey.value] ?? NO_DRAFT)
 
+// The per-track object of a reactive map, created when missing. Read back through the map:
+// `map[k] ??= {}` returns the plain object, and changes to it would not update the view.
+function slotOf(map, key) {
+  if (!map[key]) map[key] = {}
+  return map[key]
+}
+
 function editableDraft() {
-  return (draftsByTrack[trackKey.value] ??= {})
+  return slotOf(draftsByTrack, trackKey.value)
 }
 
 const list = computed(() => buildSectionList(snapshot.value, draft.value))
@@ -52,13 +61,86 @@ watch(snapshot, (s) => {
   }
 })
 
-// Filtering hides rows with neither a cue nor a note: only text can match.
+// --- Layers of a section: counts from the snapshot, details read on demand when a row is opened ---
+
+const layersByTrack = reactive({}) // track -> row key -> { loading, error, layers, truncated }
+const openByTrack = reactive({}) // track -> row key -> true
+const layerEntries = computed(() => layersByTrack[trackKey.value] ?? {})
+const openLayers = computed(() => openByTrack[trackKey.value] ?? {})
+
+const layerCounts = computed(() => {
+  const s = snapshot.value
+  const counts = {}
+  for (const row of list.value.rows) {
+    const range = sectionRange(s, row)
+    if (range) counts[row.key] = countLayers(s.layerSpans, range)
+  }
+  return counts
+})
+
+function layerButtonTitle(row) {
+  const c = layerCounts.value[row.key]
+  return `${layerSummary(c)} in this section${snapshot.value?.layersTruncated ? ' (partial: too many layers)' : ''}`
+}
+
+async function loadLayers(row) {
+  const s = snapshot.value
+  const range = sectionRange(s, row)
+  if (!range) return
+  const track = s.track.path
+  const entries = slotOf(layersByTrack, track)
+  // Old details stay on screen while they are re-read, so the panel does not jump.
+  entries[row.key] = { ...entries[row.key], loading: true, error: '' }
+  try {
+    const result = await readSectionLayers(track, range.startBeat, range.endBeat)
+    entries[row.key] = { loading: false, error: '', ...result }
+  } catch (e) {
+    entries[row.key] = { loading: false, error: e.message, layers: null }
+  }
+}
+
+function toggleLayers(row) {
+  const open = slotOf(openByTrack, trackKey.value)
+  if (open[row.key]) {
+    delete open[row.key]
+    return
+  }
+  open[row.key] = true
+  if (!layerEntries.value[row.key]) loadLayers(row)
+}
+
+// A refresh (focus, button, track change, Apply) may follow changes on the timeline: the cached
+// details are dropped and the open sections read again.
+watch(snapshot, (s) => {
+  const entries = s?.track && layersByTrack[s.track.path]
+  if (!entries) return
+  const open = openByTrack[s.track.path] ?? {}
+  for (const key of Object.keys(entries)) if (!open[key]) delete entries[key]
+  for (const row of buildSectionList(s).rows) if (open[row.key]) loadLayers(row)
+})
+
+function layerPanel(row) {
+  const range = sectionRange(snapshot.value, row)
+  return {
+    range,
+    startSeconds: row.seconds,
+    endSeconds: beatToSeconds(snapshot.value, range.endBeat),
+  }
+}
+
+function useAsNote(row, text) {
+  setNote(row, text)
+}
+
+// Filtering hides rows with neither a cue nor a note: only text can match. Layer names and media
+// count too, for the sections whose layers were already read.
 const visibleRows = computed(() => {
   const q = filter.value.trim().toLowerCase()
   if (!q) return list.value.rows
   return list.value.rows.filter((r) => {
-    if (r.action === 'empty' && r.cue.action === 'empty') return false
-    return `${r.text}\n${r.current ?? ''}\n${r.cue.text}\n${r.cue.current ?? ''}`.toLowerCase().includes(q)
+    const layers = (layerEntries.value[r.key]?.layers ?? []).map((l) => `${l.name}\n${l.media ?? ''}`).join('\n')
+    if (r.action === 'empty' && r.cue.action === 'empty' && !layers) return false
+    return `${r.text}\n${r.current ?? ''}\n${r.cue.text}\n${r.cue.current ?? ''}\n${layers}`.toLowerCase().includes(q)
   })
 })
 
@@ -118,7 +200,7 @@ const selected = computed(() => selectedByTrack[trackKey.value] ?? {})
 const selectedRows = computed(() => visibleRows.value.filter((r) => selected.value[r.key]))
 
 function editableSelection() {
-  return (selectedByTrack[trackKey.value] ??= {})
+  return slotOf(selectedByTrack, trackKey.value)
 }
 
 // Shift+click selects every row between the last clicked one and this one.
@@ -635,10 +717,12 @@ async function apply() {
             <th>Note</th>
             <th class="col-changes"><span class="label-long">Changes</span><span class="label-short" title="Changes">Chg</span></th>
             <th class="col-tools"><span class="sr-only">Row actions</span></th>
+            <th class="col-layers" :title="snapshot?.layersTruncated ? 'Too many layers on the track: counts are partial' : 'Layers playing in the section'">Layers</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="row in visibleRows" :key="row.key" :data-key="row.key" :class="{ selected: selected[row.key] }">
+          <template v-for="row in visibleRows" :key="row.key">
+          <tr :data-key="row.key" :class="{ selected: selected[row.key], open: openLayers[row.key] }">
             <td class="check" @pointerdown="onCheckDown(row, $event)">
               <CheckBox
                 :model-value="!!selected[row.key]"
@@ -751,7 +835,38 @@ async function apply() {
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18 M7 3h10l-5 5z" /></svg>
               </button>
             </td>
+            <td class="layers-cell">
+              <button
+                v-if="layerCounts[row.key]"
+                type="button"
+                class="layers-btn"
+                :class="{ active: openLayers[row.key], none: !layerCounts[row.key].total }"
+                :aria-expanded="!!openLayers[row.key]"
+                :aria-label="`Layers in section ${row.section}`"
+                :title="layerButtonTitle(row)"
+                @click="toggleLayers(row)"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l8 4.5-8 4.5-8-4.5z M4 13l8 4.5 8-4.5" /></svg>
+                <span>{{ layerCounts[row.key].total }}</span>
+                <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path :d="openLayers[row.key] ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6'" /></svg>
+              </button>
+            </td>
           </tr>
+          <tr v-if="openLayers[row.key] && layerCounts[row.key]" class="layers-row">
+            <td colspan="8">
+              <SectionLayers
+                :entry="layerEntries[row.key] ?? { loading: true }"
+                :section="row.section"
+                v-bind="layerPanel(row)"
+                :sections="snapshot.sections"
+                :tc="tc"
+                :mute-known="isGuiTrack"
+                @retry="loadLayers(row)"
+                @use-as-note="(text) => useAsNote(row, text)"
+              />
+            </td>
+          </tr>
+          </template>
         </tbody>
       </table>
 
@@ -1070,6 +1185,75 @@ async function apply() {
 }
 .col-tools {
   width: 56px;
+}
+.col-layers {
+  width: 76px;
+}
+.section-table td.layers-cell {
+  padding: 0 6px;
+}
+.section-table tbody tr.open {
+  background: #202020;
+}
+.section-table tbody tr.open.selected {
+  background: rgba(10, 132, 255, 0.14);
+}
+.section-table tbody tr.layers-row,
+.section-table tbody tr.layers-row:hover {
+  background: transparent;
+}
+.section-table tr.layers-row > td {
+  height: auto;
+  padding: 0;
+  white-space: normal;
+}
+.layers-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  background: transparent;
+  border: 1px solid #333333;
+  border-radius: 6px;
+  color: #aeaeae;
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+.layers-btn:hover {
+  border-color: #555555;
+  background: #1f1f1f;
+  color: #ffffff;
+}
+.layers-btn.active {
+  border-color: #0a84ff;
+  background: rgba(10, 132, 255, 0.15);
+  color: #ffffff;
+}
+.layers-btn.none:not(.active) {
+  opacity: 0.5;
+}
+.layers-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #0a84ff;
+}
+.layers-btn svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.layers-btn svg.chevron {
+  width: 10px;
+  height: 10px;
+  stroke-width: 2;
 }
 .meta {
   color: #9c9c9c;
@@ -1727,6 +1911,19 @@ tr:hover .icon-btn.hover-only:disabled {
   }
   .col-tools {
     width: 48px;
+  }
+  .col-layers {
+    width: 46px;
+  }
+  .section-table td.layers-cell {
+    padding: 0 2px;
+  }
+  .layers-btn {
+    gap: 3px;
+    padding: 0 5px;
+  }
+  .layers-btn svg.chevron {
+    display: none;
   }
   .badge {
     margin-right: 2px;

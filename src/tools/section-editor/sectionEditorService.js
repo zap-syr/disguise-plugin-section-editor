@@ -1,4 +1,5 @@
 import { runScript, pyString } from '../../services/disguiseService.js'
+import { MAX_LAYER_WALK } from '../../services/timelineService.js'
 
 // 200 notes take ~16 ms in Designer; chunks keep each script well under the ~1 s timeout.
 const CHUNK_SIZE = 200
@@ -74,6 +75,71 @@ return run()
     removed += result.removed
   }
   return { set, removed }
+}
+
+// Layers that play in [startBeat, endBeat), top to bottom as on the timeline. A group comes as its
+// own item ({ group: true }) followed by its layers one level deeper. Read on demand, when a section
+// is expanded. Item: { name, depth, tStart, tEnd, tStartSec, tEndSec, state, group?, type?, media? }
+// with state 0 = plays, 1 = muted (itself or a parent group), 2 = disabled.
+// media: what the layer shows at the section start (or its own start): the video / image file,
+// the Notch block or the Look; null for other modules. Only members verified on r34.2 are read:
+// a missing attribute fails the whole script, try/except does not catch it.
+export async function readSectionLayers(trackPath, startBeat, endBeat) {
+  const script = `
+def run():${findTrack(trackPath)}
+    a = ${JSON.stringify(startBeat)}
+    b = ${JSON.stringify(endBeat)}
+    budget = [${MAX_LAYER_WALK}]
+    out = []
+    def media(l, mt, beat):
+        try:
+            if mt == "NotchModule":
+                d = l.moduleConfig.dfx
+                return d.description if d else None
+            if mt == "LookModule":
+                k = l.moduleConfig.look
+                return k.description if k else None
+            for name in ("video", "bitmap"):
+                f = l.findSequence(name)
+                if f and type(f.sequence).__name__ == "ResourceSequence":
+                    s = f.sequence
+                    if not s.nKeys():
+                        continue
+                    r = s.key(max(0, s.find(beat))).r
+                    if r:
+                        return r.description
+        except Exception:
+            pass
+        return None
+    def walk(layers, depth, muted):
+        for l in layers:
+            if budget[0] <= 0:
+                return
+            budget[0] -= 1
+            if not (l.tStart < b and l.tEnd > a):
+                continue
+            m = muted or not l.renderEnable
+            item = {
+                "name": l.name, "depth": depth, "tStart": l.tStart, "tEnd": l.tEnd,
+                "tStartSec": current_track.beatToTime(l.tStart), "tEndSec": current_track.beatToTime(l.tEnd),
+                "state": 2 if not l.enabledIncludingParents else (1 if m else 0),
+            }
+            # Groups have no moduleType(): check the class first.
+            if type(l).__name__ == "GroupLayer":
+                item["group"] = True
+                out.append(item)
+                walk(list(l.layers), depth + 1, m)
+            else:
+                mt = getattr(l.moduleType(), "__username__", "")
+                item["type"] = mt
+                item["media"] = media(l, mt, max(a, l.tStart))
+                out.append(item)
+    walk(list(current_track.layers), 0, False)
+    return {"status": "success", "layers": out, "truncated": budget[0] <= 0}
+return run()
+`
+  const { layers, truncated } = await runScript(script)
+  return { layers, truncated }
 }
 
 // Moves the playhead of the timeline's transport to a beat. Only when that transport plays the
