@@ -4,7 +4,7 @@ import { sectionIndexAt } from '../../utils/sections.js'
 import { layerBar, layerSummary, moduleLabel } from './sectionPlan.js'
 
 // The layers playing in one section, shown under its row. entry: { loading, error, layers, truncated }
-// from readSectionLayers(); range: { startBeat, endBeat } of the section.
+// from readSectionsLayers(); range: { startBeat, endBeat } of the section.
 const props = defineProps({
   entry: { type: Object, required: true },
   range: { type: Object, required: true },

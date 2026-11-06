@@ -1,6 +1,6 @@
 import { computed, reactive, watch } from 'vue'
 import { buildSectionList, sectionRange, countLayers, layerSummary, beatToSeconds } from './sectionPlan.js'
-import { readSectionLayers, readSectionsMedia } from './sectionEditorService.js'
+import { readSectionsLayers, readSectionsMedia } from './sectionEditorService.js'
 import { slotOf } from './useSectionDraft.js'
 
 // Layers of a section: counts from the snapshot's layer spans, details read on demand when a row
@@ -26,19 +26,21 @@ export function useSectionLayers(snapshot, trackKey, list) {
     return `${layerSummary(c)} in this section${snapshot.value?.layersTruncated ? ' (partial: too many layers)' : ''}`
   }
 
-  async function loadLayers(row) {
+  // Reads the layers of one row or several, in one bounded script per chunk of sections.
+  async function loadLayers(rowOrRows) {
     const s = snapshot.value
-    const range = sectionRange(s, row)
-    if (!range) return
+    if (!s?.track) return
+    const todo = [rowOrRows].flat().map((row) => ({ row, range: sectionRange(s, row) })).filter((t) => t.range)
+    if (!todo.length) return
     const track = s.track.path
     const entries = slotOf(layersByTrack, track)
-    // Old details stay on screen while they are re-read, so the panel does not jump.
-    entries[row.key] = { ...entries[row.key], loading: true, error: '' }
+    // Old details stay on screen while they are re-read, so the panels do not jump.
+    for (const { row } of todo) entries[row.key] = { ...entries[row.key], loading: true, error: '' }
     try {
-      const result = await readSectionLayers(track, range.startBeat, range.endBeat)
-      entries[row.key] = { loading: false, error: '', ...result }
+      const { layers, truncated } = await readSectionsLayers(track, todo.map((t) => [t.range.startBeat, t.range.endBeat]))
+      todo.forEach(({ row }, i) => (entries[row.key] = { loading: false, error: '', layers: layers[i], truncated }))
     } catch (e) {
-      entries[row.key] = { loading: false, error: e.message, layers: null }
+      for (const { row } of todo) entries[row.key] = { loading: false, error: e.message, layers: null }
     }
   }
 
@@ -50,6 +52,20 @@ export function useSectionLayers(snapshot, trackKey, list) {
     }
     open[row.key] = true
     if (!layerEntries.value[row.key]) loadLayers(row)
+  }
+
+  // Expand / collapse the layers of every section row (rows with a layer count).
+  const sectionRows = computed(() => list.value.rows.filter((r) => layerCounts.value[r.key]))
+  const allLayersOpen = computed(() => sectionRows.value.length > 0 && sectionRows.value.every((r) => openLayers.value[r.key]))
+
+  function toggleAllLayers() {
+    if (allLayersOpen.value) {
+      delete openByTrack[trackKey.value]
+      return
+    }
+    const open = slotOf(openByTrack, trackKey.value)
+    for (const row of sectionRows.value) open[row.key] = true
+    loadLayers(sectionRows.value.filter((r) => !layerEntries.value[r.key]))
   }
 
   // --- Media of the top playing layer per section, for the {media} token of Fill notes ---
@@ -88,7 +104,7 @@ export function useSectionLayers(snapshot, trackKey, list) {
     if (!entries) return
     const open = openByTrack[s.track.path] ?? {}
     for (const key of Object.keys(entries)) if (!open[key]) delete entries[key]
-    for (const row of buildSectionList(s).rows) if (open[row.key]) loadLayers(row)
+    loadLayers(buildSectionList(s).rows.filter((row) => open[row.key]))
   })
 
   // Props of the layers panel of a row.
@@ -108,6 +124,6 @@ export function useSectionLayers(snapshot, trackKey, list) {
 
   return {
     layerEntries, openLayers, layerCounts, layerButtonTitle, loadLayers, toggleLayers, layerPanel, layerText,
-    mediaEntries, loadMedia, retryMedia,
+    allLayersOpen, toggleAllLayers, mediaEntries, loadMedia, retryMedia,
   }
 }

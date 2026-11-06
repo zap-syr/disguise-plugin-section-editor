@@ -103,51 +103,64 @@ const PY_MEDIA = `
             pass
         return None`
 
-// Layers that play in [startBeat, endBeat), top to bottom as on the timeline. A group comes as its
-// own item ({ group: true }) followed by its layers one level deeper. Read on demand, when a section
-// is expanded. Item: { name, depth, tStart, tEnd, tStartSec, tEndSec, state, group?, type?, media? }
-// with state 0 = plays, 1 = muted (itself or a parent group), 2 = disabled.
-// media: what the layer shows at the section start (or its own start), see PY_MEDIA.
-export async function readSectionLayers(trackPath, startBeat, endBeat) {
-  const script = `
+// Sections per script of readSectionsLayers / readSectionsMedia: each layer is checked against
+// every section of the chunk.
+const SECTION_CHUNK = 100
+
+// Layers that play in each [startBeat, endBeat) of ranges, top to bottom as on the timeline, read
+// in one bounded walk per chunk of sections (expanding all sections must not cost a script each).
+// A group comes as its own item ({ group: true }) followed by its layers one level deeper; a group
+// outside a section is skipped with its layers. Item: { name, depth, tStart, tEnd, tStartSec,
+// tEndSec, state, group?, type?, media? } with state 0 = plays, 1 = muted (itself or a parent
+// group), 2 = disabled. media: what the layer shows at the section start (or its own start), see
+// PY_MEDIA. Returns { layers: [items] in the order of ranges, truncated }.
+export async function readSectionsLayers(trackPath, ranges) {
+  const layers = []
+  let truncated = false
+  for (let i = 0; i < ranges.length; i += SECTION_CHUNK) {
+    const chunk = ranges.slice(i, i + SECTION_CHUNK)
+    const script = `
 def run():${findTrack(trackPath)}
-    a = ${JSON.stringify(startBeat)}
-    b = ${JSON.stringify(endBeat)}
-    budget = [${MAX_LAYER_WALK}]
-    out = []${PY_MEDIA}
-    def walk(layers, depth, muted):
+    ranges = ${JSON.stringify(chunk)}
+    outs = [[] for r in ranges]
+    budget = [${MAX_LAYER_WALK}]${PY_MEDIA}
+    def walk(layers, depth, muted, idx):
         for l in layers:
             if budget[0] <= 0:
                 return
             budget[0] -= 1
-            if not (l.tStart < b and l.tEnd > a):
+            hit = [i for i in idx if l.tStart < ranges[i][1] and l.tEnd > ranges[i][0]]
+            if not hit:
                 continue
             m = muted or not l.renderEnable
-            item = {
+            base = {
                 "name": l.name, "depth": depth, "tStart": l.tStart, "tEnd": l.tEnd,
                 "tStartSec": current_track.beatToTime(l.tStart), "tEndSec": current_track.beatToTime(l.tEnd),
                 "state": 2 if not l.enabledIncludingParents else (1 if m else 0),
             }
             # Groups have no moduleType(): check the class first.
             if type(l).__name__ == "GroupLayer":
-                item["group"] = True
-                out.append(item)
-                walk(list(l.layers), depth + 1, m)
+                base["group"] = True
+                for i in hit:
+                    outs[i].append(dict(base))
+                walk(list(l.layers), depth + 1, m, hit)
             else:
                 mt = getattr(l.moduleType(), "__username__", "")
-                item["type"] = mt
-                item["media"] = media(l, mt, max(a, l.tStart))
-                out.append(item)
-    walk(list(current_track.layers), 0, False)
-    return {"status": "success", "layers": out, "truncated": budget[0] <= 0}
+                base["type"] = mt
+                for i in hit:
+                    item = dict(base)
+                    item["media"] = media(l, mt, max(ranges[i][0], l.tStart))
+                    outs[i].append(item)
+    walk(list(current_track.layers), 0, False, list(range(len(ranges))))
+    return {"status": "success", "layers": outs, "truncated": budget[0] <= 0}
 return run()
 `
-  const { layers, truncated } = await runScript(script)
+    const result = await runScript(script)
+    layers.push(...result.layers)
+    truncated ||= result.truncated
+  }
   return { layers, truncated }
 }
-
-// Sections per script of readSectionsMedia: each layer is checked against every open section.
-const MEDIA_CHUNK = 100
 
 // Media of the top playing layer of each section: walking the layers top to bottom, the first one
 // that overlaps the section, is not muted or disabled and shows media. ranges: [[startBeat, endBeat]].
@@ -156,8 +169,8 @@ const MEDIA_CHUNK = 100
 export async function readSectionsMedia(trackPath, ranges) {
   const media = []
   let truncated = false
-  for (let i = 0; i < ranges.length; i += MEDIA_CHUNK) {
-    const chunk = ranges.slice(i, i + MEDIA_CHUNK)
+  for (let i = 0; i < ranges.length; i += SECTION_CHUNK) {
+    const chunk = ranges.slice(i, i + SECTION_CHUNK)
     const script = `
 def run():${findTrack(trackPath)}
     ranges = ${JSON.stringify(chunk)}
