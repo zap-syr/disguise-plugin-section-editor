@@ -15,6 +15,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - All changes go to a draft with per-row revert and are written on Apply. Values changed in Designer meanwhile are shown as conflicts and not overwritten.
   - Layers of a section: a counter on every section, and on click the layers that play in it with type, name, media, where they play inside the section, groups, and muted / disabled state. Use as note puts a layer's media name into the section's note.
 - The layout adapts to the narrow plugin window: compact columns and buttons, Fill cues as a full-width sheet.
+- See-through window background inside Designer, like Designer's own widgets. In a browser the background stays solid.
+
+### Changed
+- The plugin is renamed from Disguise Toolkit to **Section Editor**, and the release file is now `Section.Editor.zip`. If Section Editor goes into a new plugin folder, remove the old Disguise Toolkit folder so Designer does not list both.
 
 ### Removed
 - **Cue Tagger** - its numbering is now Fill cues in the Section Editor. The saved tool choice and numbering settings move over.

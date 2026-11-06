@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A Disguise Designer (d3) web plugin: a Vue 3 + Vite single-page app that Designer opens in a plugin window. It hosts small "tools" behind a shared shell (tool rail + track bar). Currently the only tool is the Section Editor: one table of a track's sections where CUE tags and notes are edited side by side (by hand, filled in bulk, removed), with the layers that play in each section. It replaced the earlier Cue Tagger and Note Editor; `registry.js` maps their saved ids to it and `section-editor/migrate.js` copies their saved settings once.
+A Disguise Designer (d3) web plugin: a Vue 3 + Vite single-page app that Designer opens in a plugin window. The plugin is named **Section Editor** (`d3plugin.json`, `<title>`, release zip in `.github/workflows/release.yml`); it was "Disguise Toolkit" up to 1.0.0, and the repo, the npm package and the `disguise-toolkit:` localStorage prefix keep that old name (changing the prefix would drop saved settings). It hosts "tools" behind a shared shell (tool rail + track bar). The only tool is the Section Editor: one table of a track's sections where CUE tags and notes are edited side by side (by hand, filled in bulk, removed), with the layers that play in each section. It replaced the earlier Cue Tagger and Note Editor; `registry.js` maps their saved ids to it and `section-editor/migrate.js` copies their saved settings once.
 
 `public/d3plugin.json` is the plugin manifest (`requiresSession: true`). `vite.config.js` uses `base: './'` so the built `dist/` works when served from Designer's plugin folder.
 

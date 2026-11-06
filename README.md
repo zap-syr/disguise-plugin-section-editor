@@ -1,21 +1,17 @@
-# Disguise Toolkit Plugin
+# Section Editor
 
-A set of small timeline utilities for Disguise Designer in one plugin window. Pick a tool, choose the track it works on, and check the preview before anything is written to the project.
+A Disguise Designer plugin for the sections of a timeline track: their cue tags and notes side by side, and the layers that play in each one. Choose the track, edit in a draft, and check it before anything is written to the project.
 
 <!-- Screenshot: the Section Editor with a section's layers open -->
 <!-- ![Section Editor](https://github.com/zap-syr/disguise-toolkit-plugin/blob/main/.github/aux-images/section-editor.png) -->
 
 ## Download
 
-Download the latest release - [Disguise Toolkit](https://github.com/zap-syr/disguise-toolkit-plugin/releases/latest/download/Disguise.Toolkit.zip)
+Download the latest release - [Section Editor](https://github.com/zap-syr/disguise-toolkit-plugin/releases/latest/download/Section.Editor.zip)
 
 To install the plugin, follow the official Disguise documentation steps - [Installing Plugins](https://help.disguise.one/designer/plugins/designer-plugin-overview#installing-plugins)
 
-## Tools
-
-### Section Editor
-
-One table of a track's sections with the cue tag and the note of each one side by side, and the layers that play in it.
+## Features
 
 - **Edit in place** - click a cue or a note to type it, Tab moves to the next row. Notes that are not on a section start are listed too
 - **Select rows** - drag over the checkboxes, Shift+click, or take the range selected on the timeline or everything from the playhead to the end

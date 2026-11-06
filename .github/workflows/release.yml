@@ -31,11 +31,11 @@ jobs:
         run: |
           REF="${{ github.event.inputs.version || github.ref_name }}"
           VERSION="${REF#v}"
-          echo "{\"name\":\"Disguise Toolkit\",\"version\":\"$VERSION\",\"entry\":\"index.html\",\"requiresSession\":true}" \
+          echo "{\"name\":\"Section Editor\",\"version\":\"$VERSION\",\"entry\":\"index.html\",\"requiresSession\":true}" \
             > dist/d3plugin.json
 
       - name: Zip dist folder
-        run: cd dist && zip -r "../Disguise Toolkit.zip" .
+        run: cd dist && zip -r "../Section Editor.zip" .
 
       - name: Extract changelog section
         run: |
@@ -58,4 +58,4 @@ jobs:
         with:
           tag_name: ${{ github.event.inputs.version || github.ref_name }}
           body_path: release_notes.md
-          files: "Disguise Toolkit.zip"
+          files: "Section Editor.zip"
