@@ -4,13 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A Disguise Designer (d3) web plugin: a Vue 3 + Vite single-page app that Designer opens in a plugin window. The plugin is named **Section Editor** (`d3plugin.json`, `<title>`, release zip in `.github/workflows/release.yml`); it was "Disguise Toolkit" up to 1.0.0, and the repo, the npm package and the `disguise-toolkit:` localStorage prefix keep that old name (changing the prefix would drop saved settings). It hosts "tools" behind a shared shell (tool rail, hidden while there is a single tool, + track bar). The only tool is the Section Editor: one table of a track's sections where CUE tags and notes are edited side by side (by hand, filled in bulk, removed), with the layers that play in each section. It replaced the earlier Cue Tagger and Note Editor; `registry.js` maps their saved ids to it and `section-editor/migrate.js` copies their saved settings once.
+A Disguise Designer (d3) web plugin: a Vue 3 + Vite single-page app that Designer opens in a plugin window. The plugin is named **Section Editor** (`d3plugin.json`, `<title>`, release zip in `.github/workflows/release.yml`); it was "Disguise Toolkit" up to 1.0.0. The repo is now `disguise-plugin-section-editor`, while the npm package and the `disguise-toolkit:` localStorage prefix keep the old name (changing the prefix would drop saved settings). It hosts "tools" behind a shared shell (tool rail, hidden while there is a single tool, + track bar). The only tool is the Section Editor: one table of a track's sections where CUE tags and notes are edited side by side (by hand, filled in bulk, removed), with the layers that play in each section. It replaced the earlier Cue Tagger and Note Editor; `registry.js` maps their saved ids to it and `section-editor/migrate.js` copies their saved settings once.
 
 `public/d3plugin.json` is the plugin manifest (`requiresSession: true`). `vite.config.js` uses `base: './'` so the built `dist/` works when served from Designer's plugin folder.
 
 ## Commands
 
-- `npm run dev` - Vite dev server. Without a `?director=` query param, API calls go to `localhost:80` (a local Designer); append `?director=<host:port>` to target another machine.
+- `npm run dev` - Vite dev server. Without a `?director=` query param, API calls go to `localhost:80` (a local Designer); the built plugin instead falls back to `window.location.host` (Designer serves it). Append `?director=<host:port>` to target another machine.
 - `npm run build` - production build into `dist/`.
 - `npm run preview` - serve the built `dist/`.
 
@@ -22,7 +22,7 @@ There is no linter or formatter configured.
 
 **Talking to Designer.** All Designer access goes through `src/services/disguiseService.js`, which POSTs Python scripts to `/api/session/python/execute` on the director (taken from `?director=`). Conventions every script follows:
 - Scripts are wrapped as `def run(): ... return run()` and return a dict with `"status": "success"` or `{"status": "error", "message": ...}`; `runScript()` throws on anything else.
-- Designer runs Python 2: embed JS strings with `pyString()` (escapes non-ASCII), never raw interpolation. `JSON.stringify` is only used for payloads that are also valid Python literals (numbers, ASCII strings).
+- Designer runs Python 2: embed JS strings with `pyString()` (escapes non-ASCII and every space as ` `, because Designer turns 4 spaces in a script into a tab even inside strings, r34.2), never raw interpolation. `JSON.stringify` is only used for payloads that are also valid Python literals (numbers, ASCII strings).
 - Scripts run on Designer's main thread with a ~1 s timeout: every loop is bounded (e.g. `MAX_TAG_WALK`, `MAX_LAYER_WALK`) and bulk writes are chunked (`CHUNK_SIZE` in `sectionEditorService.js`).
 - Only read Designer members verified on the target version: a missing attribute (e.g. `layer.isEnabled`) fails the whole script, `try/except` does not catch it.
 - Find tracks by scanning `resourceManager.allResources(Track)`, never `resourceManager.load()` (it creates a missing resource). Writes call `markDirty(track)` and `track.saveOnDelete()`.
