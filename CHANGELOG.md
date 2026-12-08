@@ -17,13 +17,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - Live playhead: the row under the playhead is marked and follows playback; `Playhead` scrolls to it, opening the playhead's track first when another one is shown.
   - Layers of a section: a counter on every section, and on click the layers that play in it with type, name, media, where they play inside the section, groups, and muted / disabled state. Use as note puts a layer's media name into the section's note. The Layers header expands or collapses the layers of all sections.
 - **All tracks** in the Section Editor: the first choice of the track picker lists the sections of every track of the project in one table, one group per track:
-  - A header row per track with its checkbox, name, counts, `IN TIMELINE` for the track open in the timeline, the number of changes not applied yet, and `Open track` to show that track alone. Groups collapse one by one or all at once from the table header; collapsed tracks are remembered.
+  - A header row per track with its checkbox, name, counts, `IN TIMELINE` for the track open in the timeline, the number of changes not applied yet, and `Open track` to show that track alone. Groups collapse one by one (click anywhere on the header row) or all at once from the table header; collapsed tracks are remembered.
   - Editing works as on one track (inline edits, Fill cues, Fill notes, Remove, Replace, filters, drag-select, Undo). A bulk action over several tracks is one undo step; on a single track, a change that also touched other tracks is undone in All tracks.
   - Fill cues numbers a selection on several tracks per track or through all tracks, with the result per track. Cue duplicates are checked per track.
   - Apply re-reads every track, then writes track by track and reports what was written on each. The footer lists the changes per track, and the track bar shows the totals of all tracks.
   - Filters and search hide the tracks with no matching row. Playhead, From timeline and From playhead work in the group of the track open in the timeline.
 - Duration column in the Section Editor: the length of each section, up to the next section (the last one up to the end of the track). Hidden in a narrow window.
-- The track bar shows when the track data was last read from Designer (`Updated 12:04:31`).
+- The track bar shows when the track data was last read from Designer (`Updated 12:04:31`) and the plugin version.
 - The layout adapts to the narrow plugin window: compact columns and buttons, Fill cues as a full-width sheet.
 - See-through window background inside Designer, like Designer's own widgets. In a browser the background stays solid.
 
