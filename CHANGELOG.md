@@ -3,7 +3,7 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [1.1.0] - 2026-12-08
 
 ### Added
 - **Section Editor** - one table of a track's sections with cue tags and notes side by side:
@@ -31,6 +31,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Toolbar buttons stand out from the background: raised buttons, the row selection actions in blue, `Remove` in red, the `Playhead` icon in the green of the playhead marker.
 - The tool rail is hidden while there is a single tool.
 - The plugin is renamed from Disguise Toolkit to **Section Editor**, and the release file is now `Section.Editor.zip`. If Section Editor goes into a new plugin folder, remove the old Disguise Toolkit folder so Designer does not list both.
+
+### Fixed
+- Notes, cues and track paths with four spaces in a row are written and found correctly (Designer turned the spaces into a tab).
+- Opened without `?director=`, the built plugin talks to the Designer that serves it instead of `localhost`.
 
 ### Removed
 - **Cue Tagger** - its numbering is now Fill cues in the Section Editor. The saved tool choice and numbering settings move over.

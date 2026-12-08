@@ -7,6 +7,9 @@ import { formatTimecode } from '../../utils/timecode.js'
 import { sectionIndexAt } from '../../utils/sections.js'
 import { byTrackName } from '../../utils/tracks.js'
 
+// Injected from package.json by Vite (see vite.config.js).
+const APP_VERSION = __APP_VERSION__
+
 const { snapshot, loading, error, trackPath, updatedAt, refresh } = useTimeline()
 const { playhead, inTimeline, live } = usePlayhead()
 
@@ -111,6 +114,8 @@ function onRefresh() {
         <span class="refresh-label">Refresh</span>
       </button>
     </div>
+
+    <span class="app-version" :title="`Section Editor ${APP_VERSION}`">v{{ APP_VERSION }}</span>
   </header>
 </template>
 
@@ -180,6 +185,12 @@ function onRefresh() {
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
+.app-version {
+  flex: none;
+  color: #888888;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
 .ghost {
   display: flex;
   align-items: center;
@@ -232,6 +243,7 @@ function onRefresh() {
   }
   .track-stats .optional,
   .updated,
+  .app-version,
   .refresh-label {
     display: none;
   }
