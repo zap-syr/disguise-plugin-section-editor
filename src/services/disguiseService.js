@@ -1,8 +1,11 @@
 // Single entry point for all HTTP calls to Designer.
 
-// Designer opens the plugin with ?director=<host:port>; fall back to a local Designer in dev.
+// Designer opens the plugin with ?director=<host:port>. Without it, the built plugin is served by
+// Designer itself, so use the page's own host (works from another computer); the Vite dev server
+// falls back to a local Designer.
 export const directorEndpoint =
-  new URLSearchParams(window.location.search).get('director') || 'localhost:80'
+  new URLSearchParams(window.location.search).get('director') ||
+  (import.meta.env.DEV ? 'localhost:80' : window.location.host)
 
 export async function executePython(script) {
   let response
@@ -37,11 +40,8 @@ export async function executePython(script) {
   return result
 }
 
-// Embeds a JS string as a Python unicode literal; non-ASCII is escaped so Python 2 reads it correctly.
-export function pyString(value) {
-  const json = JSON.stringify(String(value ?? ''))
-  return 'u' + json.replace(/[\u0080-￿]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
-}
+// Kept in its own pure module (unit-testable); re-exported so existing imports keep working.
+export { pyString } from './pyString.js'
 
 // Scripts return {status: "error", message} for expected failures.
 export async function runScript(script) {
