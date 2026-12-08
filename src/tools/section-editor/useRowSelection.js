@@ -1,50 +1,59 @@
 import { computed, onBeforeUnmount, onDeactivated, reactive } from 'vue'
 import { slotOf } from './useSectionDraft.js'
 
-// Row selection, per track and keyed like the draft. Actions use the selected rows that are shown
-// (rows is the filtered list). tableWrap is the scrolling element around the table.
-export function useRowSelection(trackKey, rows, tableWrap) {
-  const selectedByTrack = reactive({})
-  const selected = computed(() => selectedByTrack[trackKey.value] ?? {})
-  const selectedRows = computed(() => rows.value.filter((r) => selected.value[r.key]))
-  const allSelected = computed(() => rows.value.length > 0 && selectedRows.value.length === rows.value.length)
+// Row selection, per view (a track, or All tracks) and keyed by row.id. Actions use the selected rows
+// that pass the filters (rows); ranges, drag and select all work on the rows on screen (shownRows:
+// rows of collapsed groups are left out). tableWrap is the scrolling element around the table.
+export function useRowSelection(viewKey, rows, shownRows, tableWrap) {
+  const selectedByView = reactive({})
+  const selected = computed(() => selectedByView[viewKey.value] ?? {})
+  const selectedRows = computed(() => rows.value.filter((r) => selected.value[r.id]))
+  const allSelected = computed(() => shownRows.value.length > 0 && shownRows.value.every((r) => selected.value[r.id]))
 
-  const editable = () => slotOf(selectedByTrack, trackKey.value)
+  const editable = () => slotOf(selectedByView, viewKey.value)
 
   // Shift+click selects every row between the last clicked one and this one.
   let lastToggled = null
   function toggleRow(row, value, event) {
-    const list = rows.value
+    const list = shownRows.value
     const index = list.indexOf(row)
-    const anchor = event?.shiftKey && lastToggled !== null ? list.findIndex((r) => r.key === lastToggled) : -1
+    const anchor = event?.shiftKey && lastToggled !== null ? list.findIndex((r) => r.id === lastToggled) : -1
     const [from, to] = anchor >= 0 ? [Math.min(anchor, index), Math.max(anchor, index)] : [index, index]
     const s = editable()
     for (let i = from; i <= to; i++) {
-      if (value) s[list[i].key] = true
-      else delete s[list[i].key]
+      if (value) s[list[i].id] = true
+      else delete s[list[i].id]
     }
-    lastToggled = row.key
+    lastToggled = row.id
   }
 
   // With any row selected, the first click clears the selection; with none it selects all shown rows.
   function toggleAll() {
     const s = editable()
-    const select = selectedRows.value.length === 0
-    for (const row of rows.value) {
-      if (select) s[row.key] = true
-      else delete s[row.key]
+    if (selectedRows.value.length) for (const row of selectedRows.value) delete s[row.id]
+    else for (const row of shownRows.value) s[row.id] = true
+  }
+
+  // A group checkbox (All tracks): selects the given rows (a track's rows that pass the filters, also
+  // in a collapsed group), or clears them when any is selected (as the select-all checkbox does).
+  function toggleRows(list) {
+    const s = editable()
+    const select = !list.some((r) => s[r.id])
+    for (const row of list) {
+      if (select) s[row.id] = true
+      else delete s[row.id]
     }
   }
 
   function clearSelection() {
-    delete selectedByTrack[trackKey.value]
+    delete selectedByView[viewKey.value]
     lastToggled = null
   }
 
   function selectRows(list) {
     clearSelection()
     const s = editable()
-    for (const row of list) s[row.key] = true
+    for (const row of list) s[row.id] = true
   }
 
   // Mouse clicks are handled on pointerdown; this keeps Space / Enter on a focused checkbox working.
@@ -65,18 +74,18 @@ export function useRowSelection(trackKey, rows, tableWrap) {
     // No focus or text selection while dragging; the checkbox click that follows is ignored.
     event.preventDefault()
     if (event.shiftKey) {
-      toggleRow(row, !selected.value[row.key], event)
+      toggleRow(row, !selected.value[row.id], event)
       return
     }
     drag = {
-      mode: !selected.value[row.key],
-      from: rows.value.indexOf(row),
+      mode: !selected.value[row.id],
+      from: shownRows.value.indexOf(row),
       base: { ...selected.value },
       last: null,
       x: event.clientX,
       y: event.clientY,
     }
-    dragTo(row.key)
+    dragTo(row.id)
     window.addEventListener('pointermove', onDragMove)
     window.addEventListener('pointerup', endDrag)
     window.addEventListener('pointercancel', endDrag)
@@ -90,18 +99,18 @@ export function useRowSelection(trackKey, rows, tableWrap) {
     dragHitTest()
   }
 
-  function dragTo(key) {
-    const list = rows.value
-    const to = list.findIndex((r) => r.key === key)
+  function dragTo(id) {
+    const list = shownRows.value
+    const to = list.findIndex((r) => r.id === id)
     if (to < 0) return
     const s = editable()
     for (const k of Object.keys(s)) if (!drag.base[k]) delete s[k]
     for (const k of Object.keys(drag.base)) s[k] = true
     for (let i = Math.min(drag.from, to); i <= Math.max(drag.from, to); i++) {
-      if (drag.mode) s[list[i].key] = true
-      else delete s[list[i].key]
+      if (drag.mode) s[list[i].id] = true
+      else delete s[list[i].id]
     }
-    drag.last = key
+    drag.last = id
   }
 
   // The visible part of the list body: below the sticky header, above the floating selection bar.
@@ -152,5 +161,5 @@ export function useRowSelection(trackKey, rows, tableWrap) {
   onDeactivated(endDrag)
   onBeforeUnmount(endDrag)
 
-  return { selected, selectedRows, allSelected, toggleAll, clearSelection, selectRows, onCheckDown, onCheckToggle }
+  return { selected, selectedRows, allSelected, toggleAll, toggleRows, clearSelection, selectRows, onCheckDown, onCheckToggle }
 }

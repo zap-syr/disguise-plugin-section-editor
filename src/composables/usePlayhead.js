@@ -53,11 +53,12 @@ export function startPlayhead() {
   document.addEventListener('visibilitychange', onVisibility)
 
   // The operator opened another track (or transport) in the timeline: read the snapshot again, so
-  // the "timeline track" and the in-timeline state follow at once. An event, not polling.
-  const { snapshot, refresh } = useTimeline()
+  // the "timeline track" and the in-timeline state follow at once (in All tracks mode only that
+  // track is read again). An event, not polling.
+  const { snapshot, refreshTimelineTrack } = useTimeline()
   watch(() => live.value?.trackPath, (path) => {
     if (path === undefined || !snapshot.value || path === snapshot.value.guiTrackPath) return
-    refresh().catch(() => {})
+    refreshTimelineTrack().catch(() => {})
   })
 }
 
@@ -69,23 +70,31 @@ export function stopPlayhead() {
 }
 
 // Playhead of the shown track. Live while Live Update delivers, else from the last snapshot.
-// inTimeline: the shown track is the one open in Designer's timeline (it has a playhead and a selection).
+// timelineTrack: path of the track open in Designer's timeline ('' when none).
+// inTimeline: the shown track is that track (it has a playhead and a selection); in All tracks mode,
+// that track is one of the shown ones. playhead.track is its path.
 const { snapshot } = useTimeline()
 
+const timelineTrack = computed(() => (live.value ? live.value.trackPath : snapshot.value?.guiTrackPath ?? ''))
+
 const inTimeline = computed(() => {
-  const track = snapshot.value?.track
-  if (!track) return false
-  return live.value ? live.value.trackPath === track.path : !!track.isGui
+  const s = snapshot.value
+  const path = timelineTrack.value
+  if (!path) return false
+  if (s?.trackSnapshots) return s.trackSnapshots.some((t) => t.track.path === path)
+  return s?.track?.path === path
 })
 
 const playhead = computed(() => {
   const s = snapshot.value
   if (!inTimeline.value) return null
-  if (live.value?.beat != null) return { beat: live.value.beat, seconds: live.value.seconds, live: true }
-  if (s.playheadBeat == null) return null
-  return { beat: s.playheadBeat, seconds: s.playheadSeconds, live: false }
+  const track = timelineTrack.value
+  if (live.value?.beat != null) return { beat: live.value.beat, seconds: live.value.seconds, live: true, track }
+  // A snapshot read before the timeline switched tracks has the old track's playhead.
+  if (s.playheadBeat == null || s.guiTrackPath !== track) return null
+  return { beat: s.playheadBeat, seconds: s.playheadSeconds, live: false, track }
 })
 
 export function usePlayhead() {
-  return { playhead, inTimeline, live, connected }
+  return { playhead, inTimeline, timelineTrack, live, connected }
 }

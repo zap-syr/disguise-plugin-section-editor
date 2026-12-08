@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, reactive, ref, watch } from 'vue'
 import TextField from '../../components/ui/TextField.vue'
 import CheckBox from '../../components/ui/CheckBox.vue'
 import CueFillForm from './CueFillForm.vue'
@@ -7,15 +7,15 @@ import NoteFillForm from './NoteFillForm.vue'
 import PopPanel from './PopPanel.vue'
 import SelectionBar from './SelectionBar.vue'
 import SectionLayers from './SectionLayers.vue'
-import { useTimeline } from '../../composables/useTimeline.js'
+import { useTimeline, ALL_TRACKS } from '../../composables/useTimeline.js'
 import { usePlayhead } from '../../composables/usePlayhead.js'
 import { useToast } from '../../composables/useToast.js'
-import { useToolSettings } from '../../composables/useToolSettings.js'
+import { useToolSettings, loadValue, saveValue } from '../../composables/useToolSettings.js'
 import { formatTimecode } from '../../utils/timecode.js'
 import { BEAT_EPS, sectionIndexAt } from '../../utils/sections.js'
 import {
-  buildSectionList, buildNoteOps, buildCueOps, summarize, normalizeCue, shownCue,
-  buildFill, fillErrors, buildReplace, DEFAULT_FILL, buildCueFill, DEFAULT_CUE_FILL, usesMedia,
+  buildTrackGroups, buildNoteOps, buildCueOps, totalCounts, changeCount, changesText, groupMeta, normalizeCue, shownCue,
+  buildFill, fillErrors, buildReplace, DEFAULT_FILL, buildCueFillTracks, DEFAULT_CUE_FILL, usesMedia,
   QUICK_FILTERS, matchesQuick, buildPasteFill,
 } from './sectionPlan.js'
 import { isValidCue, CUE_MAX_LENGTH } from './cueNumbers.js'
@@ -32,23 +32,87 @@ const { show: showToast } = useToast()
 const applying = ref(false)
 const filter = ref('')
 
-const { playhead, inTimeline: isGuiTrack, live } = usePlayhead()
+const { playhead, inTimeline: isGuiTrack, timelineTrack, live } = usePlayhead()
 const GUI_ONLY = 'Only for the track open in the timeline'
-const trackKey = computed(() => snapshot.value?.track?.path ?? '')
+
+// All tracks mode: one group of rows per track, each under a header row. Otherwise one track and
+// one group without a header.
+const allTracks = computed(() => !!snapshot.value?.trackSnapshots)
+// The selection is kept per view: a track, or All tracks.
+const viewKey = computed(() => (allTracks.value ? ALL_TRACKS : snapshot.value?.track?.path ?? ''))
 
 const {
-  draft, list, counts, hasDraft, setNote, setCue, revertPart, revertRow, keepMine, discard: discardDraft,
+  groups, rows, counts, hasDraft, draftOf, setNote, setCue, revertPart, revertRow, keepMine, discard: discardDraft,
   change, undo, lastUndo, clearHistory,
-} = useSectionDraft(snapshot, trackKey)
+} = useSectionDraft(snapshot)
+const listErrors = computed(() => groups.value.flatMap((g) => g.list.errors))
+const groupByPath = computed(() => Object.fromEntries(groups.value.map((g) => [g.path, g])))
+const nameOf = (path) => groupByPath.value[path]?.name ?? ''
+
+// --- Groups (All tracks): collapsed ones are remembered per track; groups are open by default ---
+
+const COLLAPSED_KEY = 'section-editor-collapsed'
+const collapsed = reactive(readCollapsed())
+watch(collapsed, () => saveValue(COLLAPSED_KEY, JSON.stringify(collapsed)), { deep: true })
+
+// Tracks deleted or renamed in Designer: their entries go once a snapshot lists the project's tracks.
+// Never with an empty list: that would drop them all.
+watch(snapshot, (s) => {
+  if (!s?.tracks?.length) return
+  const paths = new Set(s.tracks.map((t) => t.path))
+  for (const path of Object.keys(collapsed)) if (!paths.has(path)) delete collapsed[path]
+})
+
+function readCollapsed() {
+  try {
+    const value = JSON.parse(loadValue(COLLAPSED_KEY, '{}'))
+    return value && typeof value === 'object' ? value : {}
+  } catch (e) {
+    return {}
+  }
+}
+
+// Click anywhere on a group header cell (not the checkbox cell, which is a sibling) toggles the group.
+// The chevron has no handler of its own: its click (mouse or keyboard) bubbles here, so it toggles once.
+// Other controls keep their behaviour; a text selection made inside the row is not a click.
+function onGroupRowClick(path, event) {
+  const control = event.target.closest('button, input, a, label, select')
+  if (control && !control.classList.contains('group-toggle')) return
+  const sel = window.getSelection?.()
+  if (sel && !sel.isCollapsed && event.currentTarget.contains(sel.anchorNode)) return
+  toggleGroup(path)
+}
+
+const isCollapsed = (path) => allTracks.value && !!collapsed[path]
+
+function toggleGroup(path) {
+  if (collapsed[path]) delete collapsed[path]
+  else collapsed[path] = true
+}
+
+// Any group open: collapses all; all collapsed: expands all.
+const anyGroupOpen = computed(() => groups.value.some((g) => !collapsed[g.path]))
+
+function toggleAllGroups() {
+  const close = anyGroupOpen.value
+  for (const g of groups.value) {
+    if (close) collapsed[g.path] = true
+    else delete collapsed[g.path]
+  }
+}
+
+// Expand / collapse the layers of all sections works on the open groups.
+const layerRows = computed(() => groups.value.filter((g) => !isCollapsed(g.path)).flatMap((g) => g.list.rows))
 const {
-  layerEntries, openLayers, layerCounts, layerButtonTitle, loadLayers, toggleLayers, layerPanel, layerText,
-  allLayersOpen, toggleAllLayers, mediaEntries, loadMedia, retryMedia,
-} = useSectionLayers(snapshot, trackKey, list)
+  layerEntry, isOpen, layerCounts, layerButtonTitle, loadLayers, toggleLayers, layerPanel, layerText,
+  allLayersOpen, toggleAllLayers, mediaOf, loadMedia, retryMedia,
+} = useSectionLayers(snapshot, groups, layerRows)
+const layersTruncated = computed(() => groups.value.some((g) => g.snapshot.layersTruncated))
 
 // Quick filters (No note, No cue, Changed): ids of the ones that are on, combined with AND.
 const quick = ref([])
 const quickCounts = computed(() =>
-  Object.fromEntries(QUICK_FILTERS.map((f) => [f.id, list.value.rows.filter(f.test).length])),
+  Object.fromEntries(QUICK_FILTERS.map((f) => [f.id, rows.value.filter(f.test).length])),
 )
 
 // Icons of the quick filters, shown alone (with the count) in a medium or narrow window.
@@ -64,19 +128,56 @@ function toggleQuick(id) {
 
 // Filtering hides rows with neither a cue nor a note: only text can match. Layer names and media
 // count too, for the sections whose layers were already read.
-const visibleRows = computed(() => {
+function matchesText(r, q) {
+  const layers = layerText(r)
+  if (r.action === 'empty' && r.cue.action === 'empty' && !layers) return false
+  return `${r.text}\n${r.current ?? ''}\n${r.cue.text}\n${r.cue.current ?? ''}\n${layers}`.toLowerCase().includes(q)
+}
+
+const filtering = computed(() => !!filter.value.trim() || quick.value.length > 0)
+
+// The groups in the table, each with its rows that pass the filters. While filtering, All tracks
+// hides the groups with no matching row. open: not collapsed (rows on screen).
+const tableGroups = computed(() => {
   const q = filter.value.trim().toLowerCase()
-  const rows = quick.value.length ? list.value.rows.filter((r) => matchesQuick(r, quick.value)) : list.value.rows
-  if (!q) return rows
-  return rows.filter((r) => {
-    const layers = layerText(r)
-    if (r.action === 'empty' && r.cue.action === 'empty' && !layers) return false
-    return `${r.text}\n${r.current ?? ''}\n${r.cue.text}\n${r.cue.current ?? ''}\n${layers}`.toLowerCase().includes(q)
-  })
+  const result = []
+  for (const g of groups.value) {
+    let shown = quick.value.length ? g.list.rows.filter((r) => matchesQuick(r, quick.value)) : g.list.rows
+    if (q) shown = shown.filter((r) => matchesText(r, q))
+    if (allTracks.value && filtering.value && !shown.length) continue
+    result.push({
+      path: g.path,
+      name: g.name,
+      rows: shown,
+      empty: !g.list.rows.length,
+      open: !isCollapsed(g.path),
+      meta: allTracks.value ? groupMeta(g.snapshot) : null,
+      changes: changeCount(g.counts),
+      inTimeline: g.path === timelineTrack.value,
+    })
+  }
+  return result
 })
+// Rows that pass the filters (actions work on them), and the ones on screen (open groups).
+const visibleRows = computed(() => tableGroups.value.flatMap((g) => g.rows))
+const shownRows = computed(() => tableGroups.value.flatMap((g) => (g.open ? g.rows : [])))
 
 const tableWrap = ref(null)
-const { selected, selectedRows, allSelected, toggleAll, clearSelection, selectRows, onCheckDown, onCheckToggle } = useRowSelection(trackKey, visibleRows, tableWrap)
+const {
+  selected, selectedRows, allSelected, toggleAll, toggleRows, clearSelection, selectRows, onCheckDown, onCheckToggle,
+} = useRowSelection(viewKey, visibleRows, shownRows, tableWrap)
+const selectedTracks = computed(() => new Set(selectedRows.value.map((r) => r.track)).size)
+
+// The group checkbox: all of the group's rows selected, or some.
+function groupSelection(g) {
+  const n = g.rows.filter((r) => selected.value[r.id]).length
+  return { all: n > 0 && n === g.rows.length, some: n > 0 }
+}
+
+// Open track: shows that track alone.
+function openTrack(path) {
+  trackPath.value = path
+}
 
 const hasConflict = (row) => row.action === 'conflict' || row.cue.action === 'conflict'
 const isEdited = (row) => row.edited || row.cue.edited
@@ -86,9 +187,13 @@ function discard() {
   editing.value = null
 }
 
-// Undo: the last change of the draft (a bulk action is one step). A button, since keys do not reach
-// the plugin inside Designer; Ctrl+Z in a browser too.
+// Undo: the last change of the draft (a bulk action is one step, also over several tracks). A
+// button, since keys do not reach the plugin inside Designer; Ctrl+Z in a browser too. On one
+// track, a change that also touched other tracks is undone in All tracks (the button says so).
+const canUndo = computed(() => !!lastUndo.value && !lastUndo.value.blocked)
+
 function undoLast() {
+  if (!canUndo.value) return
   editing.value = null
   const label = undo()
   if (label) showToast(`Undone: ${label}`)
@@ -106,6 +211,7 @@ async function freshSnapshot() {
   }
 }
 
+// Both select in the timeline track's rows (in All tracks mode its group, opened if collapsed).
 async function selectFromTimeline() {
   const fresh = await freshSnapshot()
   if (!fresh) return
@@ -114,38 +220,44 @@ async function selectFromTimeline() {
     showToast('Select a range or layers on the timeline first', 'error')
     return
   }
-  const rows = visibleRows.value.filter((r) => r.beat >= range.startBeat - BEAT_EPS && r.beat < range.endBeat - BEAT_EPS)
+  const track = fresh.guiTrackPath
+  const rows = visibleRows.value.filter((r) => r.track === track && r.beat >= range.startBeat - BEAT_EPS && r.beat < range.endBeat - BEAT_EPS)
   if (!rows.length) {
     showToast('No rows inside the timeline selection', 'error')
     return
   }
+  delete collapsed[track]
   selectRows(rows)
 }
 
 function selectFromPlayhead() {
-  const s = snapshot.value
-  if (!playhead.value || !s) return
-  const start = s.sections.length ? s.sections[sectionIndexAt(s.sections, playhead.value.beat)].beat : 0
-  const rows = visibleRows.value.filter((r) => r.beat >= start - BEAT_EPS)
+  const p = playhead.value
+  const s = p && groupByPath.value[p.track]?.snapshot
+  if (!s) return
+  const start = s.sections.length ? s.sections[sectionIndexAt(s.sections, p.beat)].beat : 0
+  const rows = visibleRows.value.filter((r) => r.track === p.track && r.beat >= start - BEAT_EPS)
   if (!rows.length) {
     showToast('No rows from the playhead to the end', 'error')
     return
   }
+  delete collapsed[p.track]
   selectRows(rows)
 }
 
-// --- The row under the playhead: the last row starting at or before it. Only the track open in
-// the timeline has a playhead; it comes live through Live Update (usePlayhead) ---
+// --- The row under the playhead: the last row of the timeline track starting at or before it.
+// Only the track open in the timeline has a playhead; it comes live through Live Update
+// (usePlayhead) ---
 
-const playheadKey = computed(() => {
-  const beat = playhead.value?.beat
-  if (beat == null) return ''
-  let key = ''
-  for (const r of list.value.rows) {
-    if (r.beat <= beat + BEAT_EPS) key = r.key
+const playheadId = computed(() => {
+  const p = playhead.value
+  const g = p && groupByPath.value[p.track]
+  if (!g) return ''
+  let id = ''
+  for (const r of g.list.rows) {
+    if (r.beat <= p.beat + BEAT_EPS) id = r.id
     else break
   }
-  return key
+  return id
 })
 
 const flashKey = ref('')
@@ -174,14 +286,19 @@ function snapshotOf(path, timeoutMs = 3000) {
 
 // Goes to the playhead: when another track is shown, switches to the playhead's track first (to
 // "Timeline track" when that is the one open in the timeline), then scrolls to the row under the
-// playhead and flashes it. Drafts are kept per track, so nothing is lost by switching.
+// playhead and flashes it. Drafts are kept per track, so nothing is lost by switching. In All tracks
+// mode the playhead's group is opened instead.
 async function goToPlayhead() {
   const target = playheadTrack.value
   if (!target) {
     showToast('No track is open in the timeline', 'error')
     return
   }
-  if (snapshot.value?.track?.path !== target) {
+  if (allTracks.value) {
+    // A track made after the last read is not in the table yet.
+    if (!groupByPath.value[target] && !(await freshSnapshot())) return
+    delete collapsed[target]
+  } else if (snapshot.value?.track?.path !== target) {
     const follow = target === snapshot.value?.guiTrackPath ? '' : target
     if (trackPath.value !== follow) trackPath.value = follow // the track change reads the snapshot
     else if (!(await freshSnapshot())) return
@@ -191,20 +308,20 @@ async function goToPlayhead() {
     }
   }
   await nextTick()
-  const key = playheadKey.value
-  if (!key) {
+  const id = playheadId.value
+  if (!id) {
     showToast('No row at the playhead', 'error')
     return
   }
-  if (!visibleRows.value.some((r) => r.key === key)) {
+  if (!visibleRows.value.some((r) => r.id === id)) {
     showToast('The playhead row is hidden by the filter', 'error')
     return
   }
-  tableWrap.value?.querySelector(`tr[data-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'center' })
+  tableWrap.value?.querySelector(`tr[data-key="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' })
   // Off and on again, so a second press restarts the flash.
   flashKey.value = ''
   await nextTick()
-  flashKey.value = key
+  flashKey.value = id
   clearTimeout(flashTimer)
   flashTimer = setTimeout(() => (flashKey.value = ''), 1200)
 }
@@ -252,7 +369,7 @@ function removeSelected(what) {
 // Fill the notes of the selected rows from a template.
 const fill = useToolSettings('section-editor', DEFAULT_FILL)
 const fillErrorList = computed(() => fillErrors(fill))
-const fillPlan = computed(() => buildFill(selectedRows.value, fill, (row) => mediaEntries.value[row.key]?.media))
+const fillPlan = computed(() => buildFill(selectedRows.value, fill, (row) => mediaOf(row)?.media))
 
 // Paste list mode: one pasted line per selected row. The text is not saved, and cleared after Fill.
 const isPaste = computed(() => fill.mode === 'paste')
@@ -265,14 +382,14 @@ const fillItems = computed(() => (isPaste.value ? pastePlan.value.items : fillPl
 const mediaWanted = computed(() => openAction.value === 'notes' && !isPaste.value && usesMedia(fill))
 const mediaRows = computed(() => (mediaWanted.value ? selectedRows.value.filter((r) => r.atSectionStart) : []))
 watch(
-  () => mediaRows.value.filter((r) => !mediaEntries.value[r.key]).map((r) => r.key).join(),
+  () => mediaRows.value.filter((r) => !mediaOf(r)).map((r) => r.id).join(),
   (missing) => {
     if (missing) loadMedia(mediaRows.value)
   },
   { immediate: true },
 )
 const mediaStatus = computed(() => {
-  const entries = mediaRows.value.map((r) => mediaEntries.value[r.key])
+  const entries = mediaRows.value.map(mediaOf)
   return {
     loading: entries.some((e) => !e || e.loading),
     error: entries.find((e) => e?.error)?.error ?? '',
@@ -294,9 +411,18 @@ function applyFill() {
   openAction.value = ''
 }
 
-// Fill the cues of the selected rows with numbers.
+// Fill the cues of the selected rows with numbers; a selection on several tracks is numbered per
+// track or through all of them (the Across tracks setting).
 const cueFill = useToolSettings('section-editor-cues', DEFAULT_CUE_FILL)
-const cuePlan = computed(() => buildCueFill(selectedRows.value, list.value.rows, cueFill))
+// Each plan group gets the track name and "after cue 3 at 00:00:14.00" for the per-track result.
+const cuePlan = computed(() => {
+  const plan = buildCueFillTracks(selectedRows.value, rows.value, cueFill, nameOf)
+  for (const g of plan.groups) {
+    g.name = nameOf(g.track)
+    g.after = g.previous ? `after cue ${g.previous.text} at ${tc(g.previous.seconds)}` : ''
+  }
+  return plan
+})
 const previousLabel = computed(() => {
   const prev = cuePlan.value.previous
   return prev ? `After tag ${prev.text} at ${tc(prev.seconds)}` : ''
@@ -329,7 +455,7 @@ function applyReplace() {
 // --- Inline editing: Enter or leaving the cell saves, Tab / Shift+Tab move to the next / previous
 // row in the same column, Esc cancels, an empty text removes the note / cue ---
 
-const editing = ref(null) // { key, part: 'note' | 'cue' }
+const editing = ref(null) // { id, part: 'note' | 'cue' }
 const editText = ref('')
 const editInvalid = computed(() => {
   if (editing.value?.part !== 'cue') return false
@@ -337,12 +463,12 @@ const editInvalid = computed(() => {
   return text !== '' && !isValidCue(text)
 })
 
-const isEditing = (row, part) => editing.value?.key === row.key && editing.value?.part === part
+const isEditing = (row, part) => editing.value?.id === row.id && editing.value?.part === part
 const canEdit = (row, part) => part === 'note' || row.cue.editable
 
 function startEdit(row, part) {
   if (!canEdit(row, part)) return
-  editing.value = { key: row.key, part }
+  editing.value = { id: row.id, part }
   editText.value = part === 'note' ? row.text : shownCue(row)
   nextTick(() => {
     const input = tableWrap.value?.querySelector(part === 'note' ? '.note-input' : '.cue-input')
@@ -374,10 +500,10 @@ function onEditBlur(row, part) {
 function editNext(row, part, step) {
   if (editInvalid.value) return
   commitEdit(row, part)
-  const rows = visibleRows.value
-  for (let i = rows.findIndex((r) => r.key === row.key) + step; i >= 0 && i < rows.length; i += step) {
-    if (canEdit(rows[i], part)) {
-      startEdit(rows[i], part)
+  const list = shownRows.value
+  for (let i = list.findIndex((r) => r.id === row.id) + step; i >= 0 && i < list.length; i += step) {
+    if (canEdit(list[i], part)) {
+      startEdit(list[i], part)
       return
     }
   }
@@ -391,7 +517,7 @@ function onKeydown(event) {
   if (event.defaultPrevented) return
   if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'z') {
     if (editing.value || event.target.closest?.('input, textarea')) return
-    if (!lastUndo.value) return
+    if (!canUndo.value) return
     event.preventDefault()
     undoLast()
     return
@@ -411,14 +537,22 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 // --- Go to a row: moves the Designer playhead, so only on an explicit action. The marker follows
 // through the live playhead ---
 
+// A row of the track open in the timeline: it has a playhead to move.
+const isTimelineRow = (row) => isGuiTrack.value && row.track === timelineTrack.value
+// Designer reports layer mute only for the track open in the timeline when the snapshot was read.
+const muteKnown = (row) => !!groupByPath.value[row.track]?.snapshot.track?.isGui
+
 async function goTo(row) {
-  if (!isGuiTrack.value) return
+  if (!isTimelineRow(row)) return
   try {
-    await jumpToBeat(snapshot.value.track.path, row.beat)
+    await jumpToBeat(row.track, row.beat)
   } catch (e) {
     showToast(e.message, 'error')
   }
 }
+
+// Section count of a row's track (the last section lasts until the end of the track).
+const sectionCount = (row) => groupByPath.value[row.track]?.snapshot.sections.length ?? 0
 
 const fps = computed(() => snapshot.value?.fps ?? 30)
 const tc = (seconds) => formatTimecode(seconds, fps.value)
@@ -442,45 +576,57 @@ function statusParts(c) {
   return [['new', c.create], ['change', c.change], ['remove', c.remove]].filter(([, n]) => n)
 }
 
-// --- Apply: cues first, then notes, each in chunks ---
+// --- Apply: per track with changes (in table order), cues first, then notes, each in chunks ---
 
 const canApply = computed(() =>
-  !!snapshot.value?.track && counts.value.toWrite > 0 && !counts.value.invalidCues && !applying.value && !loading.value,
+  groups.value.some((g) => g.snapshot.track) && counts.value.toWrite > 0 && !counts.value.invalidCues && !applying.value && !loading.value,
 )
 
-function ops(l) {
-  return { cues: buildCueOps(l), notes: buildNoteOps(l) }
+// What to write: [{ path, name, cues, notes }] for the tracks with something to write.
+function ops(trackGroups) {
+  return trackGroups
+    .map((g) => ({ path: g.path, name: g.name, cues: buildCueOps(g.list), notes: buildNoteOps(g.list) }))
+    .filter((t) => t.cues.length || t.notes.length)
 }
+
+const writtenText = (label, r) => `${label} ${[r.set && `written: ${r.set}`, r.removed && `removed: ${r.removed}`].filter(Boolean).join(', ')}`
 
 async function apply() {
   applying.value = true
-  const shown = JSON.stringify(ops(list.value))
-  const done = []
+  const multi = allTracks.value
+  const shown = JSON.stringify(ops(groups.value))
+  const done = [] // [{ path, name, parts: ['Cues written: 3', ...] }] in write order
+  const report = () => done.map((d) => (multi ? `${d.name}: ` : '') + d.parts.join('. ')).join('. ')
   try {
-    // Re-read the track right before writing: cues and notes may have changed in Designer since.
+    // Re-read right before writing: cues and notes may have changed in Designer since.
     const fresh = await refresh()
-    const freshList = buildSectionList(fresh, draft.value)
-    const next = ops(freshList)
-    if (JSON.stringify(next) !== shown || summarize(freshList).invalidCues) {
-      showToast('The track changed in Designer. Check the list and press again', 'error')
+    const freshGroups = buildTrackGroups(fresh, draftOf)
+    const next = ops(freshGroups)
+    if (JSON.stringify(next) !== shown || totalCounts(freshGroups).invalidCues) {
+      showToast(`The ${multi ? 'tracks' : 'track'} changed in Designer. Check the list and press again`, 'error')
       return
     }
-    const path = fresh.track.path
-    if (next.cues.length) {
-      const r = await writeCues(path, next.cues)
-      done.push(`Cues ${[r.set && `written: ${r.set}`, r.removed && `removed: ${r.removed}`].filter(Boolean).join(', ')}`)
+    // The first failure stops: the tracks after it are not written.
+    for (const t of next) {
+      const entry = { path: t.path, name: t.name, parts: [] }
+      if (t.cues.length) {
+        const r = await writeCues(t.path, t.cues)
+        if (!entry.parts.length) done.push(entry)
+        entry.parts.push(writtenText('Cues', r))
+      }
+      if (t.notes.length) {
+        const r = await writeNotes(t.path, t.notes)
+        if (!entry.parts.length) done.push(entry)
+        entry.parts.push(writtenText('Notes', r))
+      }
     }
-    if (next.notes.length) {
-      const r = await writeNotes(path, next.notes)
-      done.push(`Notes ${[r.set && `written: ${r.set}`, r.removed && `removed: ${r.removed}`].filter(Boolean).join(', ')}`)
-    }
-    showToast(`${done.join('. ')}. Undo with Ctrl+Z in Designer`)
+    showToast(`${report()}. Undo with Ctrl+Z in Designer`, 'info', multi ? 6000 : 4000)
   } catch (e) {
     // What was written stays written; the refresh below drops it from the draft.
-    showToast(done.length ? `${done.join('. ')}. Then failed: ${e.message}` : e.message, 'error', 6000)
+    showToast(done.length ? `${report()}. Then failed: ${e.message}` : e.message, 'error', multi ? 8000 : 6000)
   } finally {
     // Written changes are undone in Designer (Ctrl+Z there), not in the draft.
-    if (done.length) clearHistory()
+    if (done.length) clearHistory(done.map((d) => d.path))
     await refresh().catch(() => {})
     applying.value = false
   }
@@ -498,7 +644,7 @@ async function apply() {
     <div class="toolbar">
       <button
         type="button"
-        class="ghost icon-text"
+        class="ghost raised icon-text"
         :class="{ active: replaceOpen }"
         :aria-pressed="replaceOpen"
         title="Find and replace in the notes"
@@ -528,7 +674,7 @@ async function apply() {
       <span class="spacer" />
       <button
         type="button"
-        class="ghost icon-text action"
+        class="ghost raised playhead icon-text action"
         :disabled="!playheadTrack"
         :title="!playheadTrack ? 'No track is open in the timeline' : isGuiTrack ? 'Scroll to the row under the playhead' : 'Open the track the playhead is on and scroll to its row'"
         aria-label="Go to the playhead"
@@ -540,7 +686,7 @@ async function apply() {
       <span class="group-label select-label">Select:</span>
       <button
         type="button"
-        class="ghost icon-text action"
+        class="ghost pick icon-text action"
         :disabled="!isGuiTrack"
         :title="isGuiTrack ? 'Select the rows inside the range or layers selected on the timeline' : GUI_ONLY"
         aria-label="Select from timeline"
@@ -551,7 +697,7 @@ async function apply() {
       </button>
       <button
         type="button"
-        class="ghost icon-text action"
+        class="ghost pick icon-text action"
         :disabled="!isGuiTrack"
         :title="isGuiTrack ? 'Select from the section under the playhead to the end of the track' : GUI_ONLY"
         aria-label="Select from playhead"
@@ -570,7 +716,7 @@ async function apply() {
       <div class="replace-actions">
         <button
           type="button"
-          class="ghost"
+          class="ghost raised"
           :disabled="!replacePlan.length"
           :title="filter.trim() ? '' : 'Type the text to find first'"
           @click="applyReplace"
@@ -583,7 +729,7 @@ async function apply() {
     </div>
 
     <div ref="tableWrap" class="table-wrap scrollable" :class="{ 'has-bar': selectedRows.length }">
-      <table v-if="visibleRows.length" class="section-table">
+      <table v-if="allTracks ? tableGroups.length : visibleRows.length" class="section-table" :class="{ 'all-tracks': allTracks }">
         <thead>
           <tr>
             <th class="check">
@@ -595,8 +741,22 @@ async function apply() {
                 @toggle="toggleAll"
               />
             </th>
-            <th class="num"><span class="label-long">Section</span><span class="label-short" title="Section">#</span></th>
+            <th class="num">
+              <!-- All tracks: collapses or expands every track group; it sits over the group chevrons. -->
+              <button
+                v-if="allTracks"
+                type="button"
+                class="collapse-all"
+                :aria-label="anyGroupOpen ? 'Collapse all tracks' : 'Expand all tracks'"
+                :title="anyGroupOpen ? 'Collapse all tracks' : 'Expand all tracks'"
+                @click="toggleAllGroups"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="anyGroupOpen ? 'M7 11l5-5 5 5 M7 18l5-5 5 5' : 'M7 6l5 5 5-5 M7 13l5 5 5-5'" /></svg>
+              </button>
+              <span class="label-long">Section</span><span v-if="!allTracks" class="label-short" title="Section">#</span>
+            </th>
             <th class="col-time">Time</th>
+            <th class="col-duration"><span class="label-long">Duration</span><span class="label-short" title="Duration">Dur</span></th>
             <th class="col-cue">Cue</th>
             <th>Note</th>
             <th class="col-changes"><span class="label-long">Changes</span><span class="label-short" title="Changes">Chg</span></th>
@@ -609,7 +769,7 @@ async function apply() {
                 :class="{ active: allLayersOpen }"
                 :aria-expanded="allLayersOpen"
                 :aria-label="allLayersOpen ? 'Collapse the layers of all sections' : 'Expand the layers of all sections'"
-                :title="`${allLayersOpen ? 'Collapse' : 'Expand'} the layers of all sections${snapshot?.layersTruncated ? '. Too many layers on the track: counts are partial' : ''}`"
+                :title="`${allLayersOpen ? 'Collapse' : 'Expand'} the layers of all sections${layersTruncated ? '. Too many layers on the track: counts are partial' : ''}`"
                 @click="toggleAllLayers"
               >
                 <span class="label-long">Layers</span>
@@ -620,14 +780,61 @@ async function apply() {
           </tr>
         </thead>
         <tbody>
-          <template v-for="row in visibleRows" :key="row.key">
+          <template v-for="g in tableGroups" :key="g.path">
+          <!-- All tracks: a header row per track. Its checkbox is in the checkbox column, its chevron
+               under the collapse-all toggle. -->
+          <tr v-if="allTracks" class="group-row">
+            <td class="check">
+              <CheckBox
+                :model-value="groupSelection(g).all"
+                :partial="groupSelection(g).some"
+                :disabled="!g.rows.length"
+                :aria-label="`Select the shown rows of ${g.name}`"
+                title="Select the shown rows of this track, or clear them"
+                @toggle="toggleRows(g.rows)"
+              />
+            </td>
+            <td colspan="8" class="group-cell" @click="onGroupRowClick(g.path, $event)">
+              <div class="group-head">
+                <button
+                  type="button"
+                  class="group-toggle"
+                  :class="{ open: g.open }"
+                  :aria-expanded="g.open"
+                  :aria-label="`${g.open ? 'Collapse' : 'Expand'} ${g.name}`"
+                  :title="g.open ? 'Collapse the track' : 'Expand the track'"
+                >
+                  <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M3 1.5L7.5 5L3 8.5z" /></svg>
+                </button>
+                <span class="group-name" :title="g.name">{{ g.name }}</span>
+                <span class="group-meta"><span class="meta-long">{{ g.meta.long }}</span><span class="meta-short" :title="g.meta.long">{{ g.meta.short }}</span></span>
+                <span v-if="g.inTimeline" class="tag-timeline" title="The track open in the Designer timeline">IN TIMELINE</span>
+                <span v-if="g.changes" class="group-changes" title="Edits on this track not applied yet">{{ g.changes }} {{ g.changes === 1 ? 'change' : 'changes' }}</span>
+                <button
+                  type="button"
+                  class="open-track"
+                  :aria-label="`Open track ${g.name}`"
+                  :title="`Show ${g.name} alone`"
+                  @click="openTrack(g.path)"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6 M20 4l-9 9 M18 14v6H4V6h6" /></svg>
+                  <span class="open-label">Open track</span>
+                </button>
+              </div>
+            </td>
+          </tr>
+          <tr v-if="allTracks && g.open && g.empty" class="empty-row">
+            <td />
+            <td colspan="8">No sections, cues or notes on this track</td>
+          </tr>
+          <template v-for="row in (g.open ? g.rows : [])" :key="row.id">
           <tr
-            :data-key="row.key"
-            :class="{ selected: selected[row.key], open: openLayers[row.key], playhead: row.key === playheadKey, flash: row.key === flashKey }"
+            :data-key="row.id"
+            :class="{ selected: selected[row.id], open: isOpen(row), playhead: row.id === playheadId, flash: row.id === flashKey }"
           >
             <td class="check" @pointerdown="onCheckDown(row, $event)">
               <CheckBox
-                :model-value="!!selected[row.key]"
+                :model-value="!!selected[row.id]"
                 :aria-label="`Select the row at ${tc(row.seconds)}`"
                 title="Select. Drag over the boxes or Shift+click for a range"
                 @toggle="(value, event) => onCheckToggle(row, value, event)"
@@ -636,10 +843,17 @@ async function apply() {
             <td class="num">{{ row.atSectionStart ? row.section : '' }}</td>
             <td
               class="meta time"
-              :title="row.key === playheadKey ? 'The playhead is in this row' : isGuiTrack ? 'Double-click to move the playhead here' : ''"
+              :title="row.id === playheadId ? 'The playhead is in this row' : isTimelineRow(row) ? 'Double-click to move the playhead here' : ''"
               @dblclick="goTo(row)"
             >
               {{ tc(row.seconds) }}
+            </td>
+            <td
+              class="meta col-duration"
+              :title="row.durationSeconds === null ? '' : row.section === sectionCount(row) ? 'Until the end of the track' : 'Until the next section'"
+            >
+              <span v-if="row.durationSeconds === null" class="na">-</span>
+              <template v-else>{{ tc(row.durationSeconds) }}</template>
             </td>
             <td class="cell cue">
               <input
@@ -737,8 +951,8 @@ async function apply() {
               <button
                 type="button"
                 class="icon-btn hover-only"
-                :disabled="!isGuiTrack"
-                :title="isGuiTrack ? 'Move the playhead here' : GUI_ONLY"
+                :disabled="!isTimelineRow(row)"
+                :title="isTimelineRow(row) ? 'Move the playhead here' : GUI_ONLY"
                 aria-label="Move the playhead here"
                 @click="goTo(row)"
               >
@@ -747,43 +961,44 @@ async function apply() {
             </td>
             <td class="layers-cell">
               <button
-                v-if="layerCounts[row.key]"
+                v-if="layerCounts[row.id]"
                 type="button"
                 class="layers-btn"
-                :class="{ active: openLayers[row.key], none: !layerCounts[row.key].total }"
-                :aria-expanded="!!openLayers[row.key]"
+                :class="{ active: isOpen(row), none: !layerCounts[row.id].total }"
+                :aria-expanded="isOpen(row)"
                 :aria-label="`Layers in section ${row.section}`"
                 :title="layerButtonTitle(row)"
                 @click="toggleLayers(row)"
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l8 4.5-8 4.5-8-4.5z M4 13l8 4.5 8-4.5" /></svg>
-                <span>{{ layerCounts[row.key].total }}</span>
-                <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path :d="openLayers[row.key] ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6'" /></svg>
+                <span>{{ layerCounts[row.id].total }}</span>
+                <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path :d="isOpen(row) ? 'M6 15l6-6 6 6' : 'M6 9l6 6 6-6'" /></svg>
               </button>
             </td>
           </tr>
-          <tr v-if="openLayers[row.key] && layerCounts[row.key]" class="layers-row">
-            <td colspan="8">
+          <tr v-if="isOpen(row) && layerCounts[row.id]" class="layers-row">
+            <td colspan="9">
               <SectionLayers
-                :entry="layerEntries[row.key] ?? { loading: true }"
+                :entry="layerEntry(row) ?? { loading: true }"
                 :section="row.section"
                 v-bind="layerPanel(row)"
-                :sections="snapshot.sections"
                 :tc="tc"
-                :mute-known="isGuiTrack"
+                :mute-known="muteKnown(row)"
                 @retry="loadLayers(row)"
                 @use-as-note="(text) => change(`Use as note in section ${row.section}`, () => setNote(row, text))"
               />
             </td>
           </tr>
           </template>
+          </template>
         </tbody>
       </table>
 
       <div v-else class="empty-state">
         <template v-if="!snapshot">No track data</template>
-        <template v-else-if="list.errors.length">{{ list.errors[0] }}</template>
-        <p v-else-if="filter.trim() || quick.length" class="empty-filters">
+        <template v-else-if="listErrors.length">{{ listErrors[0] }}</template>
+        <template v-else-if="allTracks && !filtering">No tracks in the project</template>
+        <p v-else-if="filtering" class="empty-filters">
           No rows match the filters.
           <button type="button" class="link-btn" @click="quick = []; filter = ''">Clear filters</button>
         </p>
@@ -795,6 +1010,7 @@ async function apply() {
     <SelectionBar
       v-if="selectedRows.length"
       :count="selectedRows.length"
+      :tracks="selectedTracks"
       :open="openAction"
       :remove-counts="removeCounts"
       @toggle="toggleAction"
@@ -814,7 +1030,12 @@ async function apply() {
       @close="openAction = ''"
       @apply="applyCueFill"
     >
-      <CueFillForm :settings="cueFill" :plan="cuePlan" :previous-label="previousLabel" />
+      <CueFillForm
+        :settings="cueFill"
+        :plan="cuePlan"
+        :previous-label="previousLabel"
+        :spans-tracks="selectedTracks > 1"
+      />
     </PopPanel>
 
     <PopPanel
@@ -842,8 +1063,11 @@ async function apply() {
 
     <footer class="action-bar">
       <div class="status">
-        <span v-if="list.errors.length" class="status-error" :title="list.errors[0]">{{ list.errors[0] }}</span>
+        <span v-if="listErrors.length" class="status-error" :title="listErrors[0]">{{ listErrors[0] }}</span>
         <template v-else-if="hasDraft">
+          <!-- All tracks: which tracks have changes, e.g. "5 changes on 2 tracks: Act 1 (3), Encore (2)". -->
+          <span v-if="allTracks" class="status-tracks" :title="changesText(counts.changed)">{{ changesText(counts.changed) }}</span>
+          <template v-else>
           <span v-if="statusParts(counts.cue).length">
             Cues:
             <template v-for="([label, n], i) in statusParts(counts.cue)" :key="label">{{ i ? ', ' : '' }}{{ label }} <b>{{ n }}</b></template>
@@ -853,6 +1077,7 @@ async function apply() {
             Notes:
             <template v-for="([label, n], i) in statusParts(counts.note)" :key="label">{{ i ? ', ' : '' }}{{ label }} <b>{{ n }}</b></template>
           </span>
+          </template>
           <span v-if="counts.cue.conflict + counts.note.conflict" class="status-error" title="Changed in Designer while edited: not written">
             Conflicts: {{ counts.cue.conflict + counts.note.conflict }}
           </span>
@@ -866,7 +1091,8 @@ async function apply() {
             v-if="lastUndo"
             type="button"
             class="link-btn"
-            :title="`Undo: ${lastUndo.label}`"
+            :disabled="lastUndo.blocked"
+            :title="lastUndo.blocked ? `The last change here, ${lastUndo.label}, also changed other tracks: undo it in All tracks` : `Undo: ${lastUndo.label}`"
             :aria-label="`Undo ${lastUndo.label}`"
             @click="undoLast"
           >
@@ -926,9 +1152,11 @@ async function apply() {
   display: inline-flex;
   height: 30px;
   box-sizing: border-box;
-  border: 1px solid #333333;
+  padding: 2px;
+  gap: 2px;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid #3a3a3a;
   border-radius: 6px;
-  overflow: hidden;
 }
 .seg button {
   display: inline-flex;
@@ -937,25 +1165,21 @@ async function apply() {
   padding: 0 10px;
   background: transparent;
   border: none;
-  border-left: 1px solid #333333;
-  color: #aeaeae;
+  border-radius: 4px;
+  color: #9c9c9c;
   font: inherit;
   font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
   transition: all 0.2s ease;
 }
-.seg button:first-child {
-  border-left: none;
-}
 .seg button:hover {
-  background: #1f1f1f;
-  color: #ffffff;
+  color: #f2f2f2;
 }
 .seg button.on {
-  background: rgba(10, 132, 255, 0.15);
+  background: #3a3a3a;
   color: #ffffff;
-  box-shadow: inset 0 0 0 1px #0a84ff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
 }
 .seg button:focus-visible {
   outline: none;
@@ -1033,6 +1257,49 @@ async function apply() {
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+/* Raised toolbar buttons (a modifier, so the other .ghost buttons stay flat): a light fill that
+   stands out from the see-through background. */
+.ghost.raised,
+.ghost.pick {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: #3a3a3a;
+  color: #d4d4d4;
+}
+.ghost.raised svg {
+  color: #aeaeae;
+}
+.ghost.raised:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: #555555;
+  color: #ffffff;
+}
+.ghost.raised:hover:not(:disabled) svg {
+  color: #ffffff;
+}
+.ghost.raised.active,
+.ghost.raised.active:hover:not(:disabled) {
+  background: rgba(10, 132, 255, 0.15);
+  border-color: #0a84ff;
+  color: #ffffff;
+}
+.ghost.raised.playhead svg,
+.ghost.raised.playhead:hover:not(:disabled) svg {
+  color: #34c759;
+}
+/* Selection actions: blue tint. */
+.ghost.pick {
+  background: rgba(10, 132, 255, 0.12);
+  border-color: rgba(10, 132, 255, 0.45);
+  color: #ffffff;
+}
+.ghost.pick svg {
+  color: #0a84ff;
+}
+.ghost.pick:hover:not(:disabled) {
+  background: rgba(10, 132, 255, 0.22);
+  border-color: #0a84ff;
+  color: #ffffff;
 }
 .table-wrap {
   flex: 1;
@@ -1115,7 +1382,8 @@ async function apply() {
   width: 64px;
   color: #9c9c9c;
 }
-.col-time {
+.col-time,
+.col-duration {
   width: 104px;
 }
 .col-cue {
@@ -1136,6 +1404,8 @@ async function apply() {
 .th-btn {
   display: inline-flex;
   align-items: center;
+  /* Icon only in a narrow table: on the baseline it made the header (and every row) 2px lower. */
+  vertical-align: middle;
   gap: 4px;
   padding: 2px 4px;
   margin: -2px -4px;
@@ -1449,6 +1719,186 @@ tr:hover .icon-btn.hover-only:disabled {
   gap: 8px;
   margin: 0;
 }
+
+/* --- All tracks: a header row per track group --- */
+/* Room for the collapse-all toggle and the label. */
+.section-table.all-tracks .num {
+  width: 100px;
+}
+/* 20px, the size of the group chevrons under it; the negative margins keep the header height. */
+.collapse-all {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin: -4px 4px -4px 0;
+  padding: 0;
+  vertical-align: middle;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: #aeaeae;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+.collapse-all:hover {
+  background: #1f1f1f;
+  color: #ffffff;
+}
+.collapse-all:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #0a84ff;
+}
+.collapse-all svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+/* Translucent tint: the see-through window shows through it. */
+.section-table tbody tr.group-row {
+  background: rgba(255, 255, 255, 0.045);
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+.section-table tbody tr.group-row:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+.section-table tbody tr.group-row:hover .group-toggle {
+  color: #ffffff;
+}
+.section-table tr.group-row > td.check,
+.section-table tr.group-row .open-track {
+  cursor: default;
+}
+.section-table tr.group-row > td {
+  height: 36px;
+  border-bottom: 1px solid #2e2e2e;
+}
+.section-table td.group-cell {
+  overflow: hidden;
+}
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.group-toggle {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: #aeaeae;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+.group-toggle:hover {
+  background: #1f1f1f;
+  color: #ffffff;
+}
+.group-toggle:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #0a84ff;
+}
+.group-toggle svg {
+  width: 10px;
+  height: 10px;
+  fill: currentColor;
+  transition: transform 0.18s ease;
+}
+.group-toggle.open svg {
+  transform: rotate(90deg);
+}
+.group-name {
+  min-width: 0;
+  overflow: hidden;
+  color: #f2f2f2;
+  font-size: 12px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+}
+.group-meta {
+  flex: none;
+  color: #9c9c9c;
+  font-size: 11px;
+}
+.meta-short {
+  display: none;
+}
+.tag-timeline,
+.group-changes {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+}
+.tag-timeline {
+  background: #0a84ff;
+  color: #ffffff;
+  letter-spacing: 0.3px;
+}
+.group-changes {
+  background: rgba(255, 214, 10, 0.12);
+  color: #ffd60a;
+}
+/* A small ghost button at the right end; an icon alone in a narrow window. */
+.open-track {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 24px;
+  margin-left: auto;
+  padding: 0 8px;
+  background: transparent;
+  border: 1px solid #333333;
+  border-radius: 6px;
+  color: #aeaeae;
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+.open-track:hover {
+  border-color: #555555;
+  background: #1f1f1f;
+  color: #ffffff;
+}
+.open-track:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px #0a84ff;
+}
+.open-track svg {
+  display: none;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.section-table tr.empty-row > td {
+  color: #888888;
+}
+.status-tracks {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* Under the selection bar (z-index 4) and its menu: a click anywhere else closes the menu. */
 .menu-backdrop {
   position: absolute;
@@ -1512,8 +1962,12 @@ tr:hover .icon-btn.hover-only:disabled {
   cursor: pointer;
   transition: color 0.2s ease;
 }
-.link-btn:hover {
+.link-btn:hover:not(:disabled) {
   color: #f2f2f2;
+}
+.link-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 .link-btn:focus-visible {
   outline: none;
@@ -1594,6 +2048,14 @@ tr:hover .icon-btn.hover-only:disabled {
 /* Below 900px the Changes badges show the part only (the colour tells the action, the title the
    full text), so the wider Changes column does not take room from Note. */
 @container sections (max-width: 900px) {
+  /* The wide table has room for Duration; below 900px it would squeeze Note, so it hides. As a
+     zero-width column, not display: none: a row spanning every column (a track header, a layers
+     panel) would otherwise leave an empty column at the end of the other rows. */
+  .section-table .col-duration {
+    width: 0;
+    padding: 0;
+    visibility: hidden;
+  }
   .col-changes {
     width: 120px;
   }
@@ -1623,6 +2085,27 @@ tr:hover .icon-btn.hover-only:disabled {
   }
   .num {
     width: 30px;
+  }
+  /* All tracks: the collapse-all toggle alone in place of #. */
+  .section-table.all-tracks .num {
+    width: 36px;
+  }
+  .collapse-all {
+    margin-right: 0;
+  }
+  .meta-long,
+  .open-label {
+    display: none;
+  }
+  .meta-short {
+    display: inline;
+  }
+  .open-track {
+    width: 24px;
+    padding: 0;
+  }
+  .open-track svg {
+    display: block;
   }
   .label-long {
     display: none;

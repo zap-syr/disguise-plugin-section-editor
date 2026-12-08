@@ -6,12 +6,21 @@ import SegmentedControl from '../../components/ui/SegmentedControl.vue'
 import { parseCue, CUE_MAX_LENGTH } from './cueNumbers.js'
 
 // The Fill cues form, shared by the popover and the full-width sheet of the narrow window.
-// settings is the reactive DEFAULT_CUE_FILL object of the tool; plan is buildCueFill() output.
+// settings is the reactive DEFAULT_CUE_FILL object of the tool; plan is buildCueFillTracks() output,
+// its groups named by the tool: { track, items, previous, name, after } (after: "after cue 3 at
+// 00:00:14.00" or ''). spansTracks: the selection is on several tracks; then Across tracks shows
+// and the result is given per track.
 const props = defineProps({
   settings: { type: Object, required: true },
   plan: { type: Object, required: true },
   previousLabel: { type: String, default: '' },
+  spansTracks: { type: Boolean, default: false },
 })
+
+const ACROSS_OPTIONS = [
+  { value: 'track', label: 'Per track', title: 'Every track is numbered on its own' },
+  { value: 'all', label: 'Through all tracks', title: 'One run of numbers through the selected rows in table order' },
+]
 
 const NUMBER_OPTIONS = [
   { value: 'continue', label: 'Continue', title: 'Next number after the last cue before the selection' },
@@ -33,20 +42,36 @@ const EXISTING_OPTIONS = [
 ]
 
 const s = props.settings
+const perTrack = computed(() => props.spansTracks && s.across !== 'all')
 const firstDisabled = computed(() => !props.plan.startFromNumber)
 const numberingHint = computed(() => {
-  if (s.numberMode === 'manual') return 'From the first number'
+  if (s.numberMode === 'manual') return perTrack.value ? 'Every track from the first number' : 'From the first number'
+  if (perTrack.value) return 'Every track goes on after its own last cue before the selection'
   return props.previousLabel || 'No cue before the selection: from the first number'
 })
-const result = computed(() => {
-  const texts = props.plan.items.map((i) => i.text)
-  if (!texts.length) return ''
+const numbers = (items) => {
+  const texts = items.map((i) => i.text)
   return texts.length > 6 ? `${texts.slice(0, 4).join(', ')}, ... ${texts.at(-1)}` : texts.join(', ')
-})
+}
+const result = computed(() => numbers(props.plan.items))
+// Per track: "Act 1: 4, 5, 6 - after cue 3 at 00:00:14.00".
+const trackResults = computed(() =>
+  props.plan.groups.map((g) => ({
+    name: g.name,
+    numbers: g.items.length ? numbers(g.items) : 'no rows numbered',
+    after: g.after,
+  })),
+)
 </script>
 
 <template>
   <div class="cue-fill">
+    <div v-if="spansTracks" class="block">
+      <span class="label">Across tracks</span>
+      <SegmentedControl v-model="s.across" :options="ACROSS_OPTIONS" />
+      <p class="hint">{{ perTrack ? 'Every track is numbered on its own' : 'One run of numbers through the selected rows in table order' }}</p>
+    </div>
+
     <div class="block">
       <span class="label">Numbering</span>
       <SegmentedControl v-model="s.numberMode" :options="NUMBER_OPTIONS" />
@@ -92,7 +117,15 @@ const result = computed(() => {
       <p class="hint">{{ s.existing === 'keep' ? 'Numbering goes on from a kept cue' : 'Every picked row gets a new number' }}</p>
     </div>
 
-    <div class="result" :class="{ error: plan.errors.length }">
+    <div v-if="spansTracks && !plan.errors.length && plan.items.length" class="result grouped">
+      <span class="result-label">Result</span>
+      <span v-for="(t, i) in trackResults" :key="i" class="result-line" :title="`${t.name}: ${t.numbers}${t.after ? ` - ${t.after}` : ''}`">
+        <span class="result-track">{{ t.name }}:</span>
+        <span class="result-value">{{ t.numbers }}</span>
+        <span v-if="t.after" class="result-after">- {{ t.after }}</span>
+      </span>
+    </div>
+    <div v-else class="result" :class="{ error: plan.errors.length }">
       <span class="result-label">Result</span>
       <span v-if="plan.errors.length" class="result-value" :title="plan.errors[0]">{{ plan.errors[0] }}</span>
       <span v-else-if="result" class="result-value" :title="result">{{ result }}</span>
@@ -176,5 +209,34 @@ const result = computed(() => {
 .result.error .result-value {
   color: #ef4444;
   font-weight: 400;
+}
+/* One line per track under the label. */
+.result.grouped {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 8px 10px;
+}
+.result-line {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.result-track {
+  flex: none;
+  color: #d4d4d4;
+}
+.result-line .result-value {
+  flex: none;
+  max-width: 60%;
+}
+.result-after {
+  min-width: 0;
+  overflow: hidden;
+  color: #9c9c9c;
+  text-overflow: ellipsis;
 }
 </style>

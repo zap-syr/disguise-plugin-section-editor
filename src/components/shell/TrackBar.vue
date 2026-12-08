@@ -1,43 +1,60 @@
 <script setup>
 import { computed } from 'vue'
 import MenuSelect from '../ui/MenuSelect.vue'
-import { useTimeline } from '../../composables/useTimeline.js'
+import { useTimeline, ALL_TRACKS } from '../../composables/useTimeline.js'
 import { usePlayhead } from '../../composables/usePlayhead.js'
 import { formatTimecode } from '../../utils/timecode.js'
 import { sectionIndexAt } from '../../utils/sections.js'
+import { byTrackName } from '../../utils/tracks.js'
 
-const { snapshot, loading, error, trackPath, refresh } = useTimeline()
+const { snapshot, loading, error, trackPath, updatedAt, refresh } = useTimeline()
 const { playhead, inTimeline, live } = usePlayhead()
 
 const trackOptions = computed(() => {
   const s = snapshot.value
-  const tracks = [...(s?.tracks ?? [])].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+  const tracks = [...(s?.tracks ?? [])].sort(byTrackName)
   const guiTrack = tracks.find((t) => t.path === s?.guiTrackPath)
   const options = [
+    { value: ALL_TRACKS, label: 'All tracks', meta: s ? `${tracks.length} ${tracks.length === 1 ? 'track' : 'tracks'}` : '' },
     { value: '', label: guiTrack ? `Timeline track: ${guiTrack.name}` : 'Timeline track', separatorAfter: true },
     ...tracks.map((t) => ({ value: t.path, label: t.name, meta: t.path === s?.guiTrackPath ? 'in timeline' : '' })),
   ]
   // Keep a remembered track that is gone visible, so the picker never looks empty.
-  if (trackPath.value && !tracks.some((t) => t.path === trackPath.value)) {
+  if (trackPath.value && trackPath.value !== ALL_TRACKS && !tracks.some((t) => t.path === trackPath.value)) {
     options.push({ value: trackPath.value, label: `${trackPath.value} (not found)` })
   }
   return options
 })
 
+// Local time of the last successful read, HH:MM:SS.
+const updatedText = computed(() => {
+  const d = updatedAt.value
+  if (!d) return ''
+  const two = (n) => String(n).padStart(2, '0')
+  return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
+})
+
+// The stats of the shown track; in All tracks mode the totals of every track, and the playhead and
+// selection of the track open in the timeline.
 const info = computed(() => {
   const s = snapshot.value
-  if (!s?.track) return null
-  const t = s.track
+  const all = s?.trackSnapshots
+  if (!all && !s?.track) return null
+  const shown = all ?? [s]
+  const sum = (get) => shown.reduce((n, t) => n + get(t).length, 0)
   const p = playhead.value
+  const at = p && shown.find((t) => t.track.path === p.track)
+  const section = at?.sections.length ? sectionIndexAt(at.sections, p.beat) + 1 : 0
   return {
-    sections: s.sections.length,
-    cues: s.cues.length,
-    notes: s.notes.length,
-    playhead: p
-      ? `${formatTimecode(p.seconds, s.fps)}, section ${s.sections.length ? sectionIndexAt(s.sections, p.beat) + 1 : 0}`
+    tracks: all ? all.length : null,
+    sections: sum((t) => t.sections),
+    cues: sum((t) => t.cues),
+    notes: sum((t) => t.notes),
+    playhead: at
+      ? `${formatTimecode(p.seconds, s.fps)}${all ? `, ${at.track.name}` : ''}, section ${section}`
       : inTimeline.value ? '-' : 'not in timeline',
     playheadTitle: p?.live ? `Live from transport ${live.value.transport}` : 'Read with the track; updates on focus and Refresh',
-    selection: !t.isGui
+    selection: !shown.some((t) => t.track.isGui)
       ? '-'
       : !s.selection
         ? 'none'
@@ -61,6 +78,8 @@ function onRefresh() {
     <div v-if="error && !snapshot" class="track-error" role="alert">{{ error }}</div>
     <template v-else-if="info">
       <dl class="track-stats">
+        <!-- All tracks mode: the track count, and totals in the stats after it. -->
+        <div v-if="info.tracks !== null"><dt>Tracks</dt><dd>{{ info.tracks }}</dd></div>
         <div><dt>Sections</dt><dd>{{ info.sections }}</dd></div>
         <div><dt>Cues</dt><dd>{{ info.cues }}</dd></div>
         <div><dt>Notes</dt><dd>{{ info.notes }}</dd></div>
@@ -72,19 +91,26 @@ function onRefresh() {
     <div v-else-if="snapshot" class="track-error">Track not found in Designer</div>
     <div v-else class="track-empty">Loading track data...</div>
 
-    <button
-      type="button"
-      class="ghost refresh"
-      :disabled="loading"
-      aria-label="Refresh track data"
-      title="Read the track from Designer again"
-      @click="onRefresh"
-    >
-      <svg viewBox="0 0 24 24" :class="{ spinning: loading }" aria-hidden="true">
-        <path d="M20 12a8 8 0 1 1-2.34-5.66 M20 4v5h-5" />
-      </svg>
-      <span class="refresh-label">Refresh</span>
-    </button>
+    <div class="refresh-group">
+      <span
+        v-if="updatedText"
+        class="updated"
+        title="Last read from Designer; reads again on focus, Refresh and track change"
+      >Updated {{ updatedText }}</span>
+      <button
+        type="button"
+        class="ghost refresh"
+        :disabled="loading"
+        aria-label="Refresh track data"
+        title="Read the track from Designer again"
+        @click="onRefresh"
+      >
+        <svg viewBox="0 0 24 24" :class="{ spinning: loading }" aria-hidden="true">
+          <path d="M20 12a8 8 0 1 1-2.34-5.66 M20 4v5h-5" />
+        </svg>
+        <span class="refresh-label">Refresh</span>
+      </button>
+    </div>
   </header>
 </template>
 
@@ -142,14 +168,25 @@ function onRefresh() {
   color: #ffd60a;
   font-size: 11px;
 }
+.refresh-group {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+.updated {
+  color: #888888;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
 .ghost {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-left: auto;
-  background: transparent;
-  border: 1px solid #333333;
-  color: #aeaeae;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid #3a3a3a;
+  color: #d4d4d4;
   border-radius: 6px;
   padding: 5px 10px;
   font-size: 12px;
@@ -159,7 +196,10 @@ function onRefresh() {
 .ghost:hover:not(:disabled) {
   border-color: #555555;
   color: #ffffff;
-  background: #1f1f1f;
+  background: rgba(255, 255, 255, 0.12);
+}
+.ghost:hover:not(:disabled) svg {
+  color: #ffffff;
 }
 .ghost:focus-visible {
   outline: none;
@@ -170,6 +210,7 @@ function onRefresh() {
   cursor: not-allowed;
 }
 .ghost svg {
+  color: #aeaeae;
   width: 14px;
   height: 14px;
   fill: none;
@@ -190,6 +231,7 @@ function onRefresh() {
     width: 180px;
   }
   .track-stats .optional,
+  .updated,
   .refresh-label {
     display: none;
   }

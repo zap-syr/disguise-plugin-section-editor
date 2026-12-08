@@ -3,6 +3,8 @@ import {
   buildSectionList, buildNoteOps, buildCueOps, summarize, settledParts, buildFill, buildCueFill, buildReplace,
   sectionRange, countLayers, layerSummary, layerBar, moduleLabel, normalizeNote, normalizeCue,
   DEFAULT_FILL, DEFAULT_CUE_FILL, matchesQuick, parseList, buildPasteFill,
+  trackViews, rowId, buildTrackGroups, totalCounts, changesText, groupMeta, findUndo, dropTracks, buildCueFillTracks,
+  sectionRanges,
 } from './sectionPlan.js'
 
 // 5 sections of 60 beats (30 s each), cues on 0, 60 (with float noise) and 150 (off a section start),
@@ -35,6 +37,17 @@ describe('buildSectionList', () => {
     expect(rows[90].cue.editable).toBe(false)
     expect(rows[150].cue.editable).toBe(true)
     expect(rows[150].section).toBe(3)
+  })
+
+  it('gives each section start its length in seconds', () => {
+    const rows = byBeat(buildSectionList(snapshot))
+    // Middle section: up to the next one.
+    expect(rows[60].durationSeconds).toBe(30)
+    // The last section runs to the end of the track.
+    expect(rows[240].durationSeconds).toBe(30)
+    // Not a section start.
+    expect(rows[90].durationSeconds).toBeNull()
+    expect(rows[150].durationSeconds).toBeNull()
   })
 
   it('reports a missing track', () => {
@@ -218,6 +231,142 @@ describe('layers', () => {
     expect(moduleLabel('VideoModule')).toBe('VIDEO')
     expect(moduleLabel('')).toBe('?')
     expect(layerBar({ tStart: 30, tEnd: 90 }, { startBeat: 60, endBeat: 120 })).toEqual({ left: 0, width: 50, before: true, after: false })
+  })
+})
+
+describe('several tracks', () => {
+  // Act 1 is the track above; Encore has two sections on the same beats 0 and 60, and cue 1 on 0.
+  const act = { ...snapshot, track: { ...snapshot.track, path: 'objects/track/act.apx', name: 'Act 1' } }
+  const encore = {
+    track: { path: 'objects/track/encore.apx', name: 'Encore', lengthBeats: 120, lengthSeconds: 60 },
+    sections: [0, 60].map((beat) => ({ beat, seconds: beat / 2 })),
+    cues: [{ beat: 0, text: '1' }],
+    notes: [],
+    layerSpans: [],
+  }
+  const all = { trackSnapshots: [act, encore] }
+  const A = act.track.path
+  const E = encore.track.path
+
+  it('shows every track of an All tracks snapshot, else the one track', () => {
+    expect(trackViews(all)).toEqual([act, encore])
+    expect(trackViews(snapshot)).toEqual([snapshot])
+    expect(trackViews(null)).toEqual([])
+  })
+
+  it('groups rows per track in order, with ids unique across tracks', () => {
+    const groups = buildTrackGroups(all)
+    expect(groups.map((g) => [g.path, g.name])).toEqual([[A, 'Act 1'], [E, 'Encore']])
+    const rows = groups.flatMap((g) => g.list.rows)
+    // Both tracks have rows on beats 0 and 60: same keys, different ids.
+    expect(rows.filter((r) => r.key === '0').map((r) => r.id)).toEqual([rowId(A, '0'), rowId(E, '0')])
+    expect(new Set(rows.map((r) => r.id)).size).toBe(rows.length)
+    expect(groups[1].list.rows.every((r) => r.track === E)).toBe(true)
+  })
+
+  it('applies each track its own draft and adds up the counts', () => {
+    const drafts = {
+      [A]: { 120: { beat: 120, seconds: 60, cue: { text: '3', original: '' } }, 0: { beat: 0, seconds: 0, note: { text: 'X', original: 'Intro' } } },
+      [E]: { 60: { beat: 60, seconds: 30, cue: { text: '1', original: '' } } },
+    }
+    const groups = buildTrackGroups(all, (path) => drafts[path] ?? {})
+    const enc = byBeat(groups[1].list)
+    expect(enc[60].cue.action).toBe('new')
+    // Cue 1 is also on Encore beat 0: a duplicate there, not against Act 1.
+    expect(enc[60].cue.duplicate).toBe(true)
+    expect(byBeat(groups[0].list)[120].cue.duplicate).toBe(false)
+
+    const total = totalCounts(groups)
+    expect(total.toWrite).toBe(3)
+    expect(total.cue.create).toBe(2)
+    expect(total.note.change).toBe(1)
+    expect(total.cues).toBe(4)
+    expect(total.duplicateCues).toBe(1)
+    expect(total.changed).toEqual([{ path: A, name: 'Act 1', changes: 2 }, { path: E, name: 'Encore', changes: 1 }])
+    expect(changesText(total.changed)).toBe('3 changes on 2 tracks: Act 1 (2), Encore (1)')
+    expect(changesText([{ name: 'Act 1', changes: 1 }])).toBe('1 change on 1 track: Act 1 (1)')
+  })
+
+  it('numbers cues per track or through all tracks', () => {
+    const groups = buildTrackGroups(all)
+    const rows = groups.flatMap((g) => g.list.rows)
+    const selected = rows.filter((r) => (r.track === A && (r.beat === 120 || r.beat === 180)) || (r.track === E && r.beat === 60))
+    const texts = (plan) => plan.items.map((i) => `${i.row.track === A ? 'A' : 'E'}${i.row.beat}:${i.text}`)
+
+    const perTrack = buildCueFillTracks(selected, rows, { ...DEFAULT_CUE_FILL })
+    expect(texts(perTrack)).toEqual(['A120:3', 'A180:4', 'E60:2'])
+    expect(perTrack.groups.map((g) => [g.track, g.items.length, g.previous?.text])).toEqual([[A, 2, '2'], [E, 1, '1']])
+
+    const through = buildCueFillTracks(selected, rows, { ...DEFAULT_CUE_FILL, across: 'all' })
+    expect(texts(through)).toEqual(['A120:3', 'A180:4', 'E60:5'])
+    expect(through.groups.map((g) => [g.track, g.items.length, g.previous?.text ?? null])).toEqual([[A, 2, '2'], [E, 1, null]])
+
+    const manual = buildCueFillTracks(selected, rows, { ...DEFAULT_CUE_FILL, numberMode: 'manual', startNumber: '5' })
+    expect(texts(manual)).toEqual(['A120:5', 'A180:6', 'E60:5'])
+    expect(manual.startFromNumber).toBe(true)
+  })
+
+  it('passes over a track whose selected rows cannot hold a cue, and names the track in errors', () => {
+    const rows = buildTrackGroups(all).flatMap((g) => g.list.rows)
+    const noteOnly = rows.find((r) => r.track === A && r.beat === 90)
+    const enc60 = rows.find((r) => r.track === E && r.beat === 60)
+    expect(buildCueFillTracks([noteOnly, enc60], rows, { ...DEFAULT_CUE_FILL }).items.map((i) => i.text)).toEqual(['2'])
+    expect(buildCueFillTracks([noteOnly], rows, { ...DEFAULT_CUE_FILL }).errors).toEqual(['No selected row can hold a cue'])
+    const bad = buildCueFillTracks([rows[3], enc60], rows, { ...DEFAULT_CUE_FILL, step: 0 }, (t) => (t === A ? 'Act 1' : 'Encore'))
+    expect(bad.errors[0]).toBe('Act 1: Count by must be 1 or more')
+  })
+
+  it('describes a track group', () => {
+    expect(groupMeta(act)).toEqual({ long: '5 sections, 3 cues, 2 notes', short: '5 sec' })
+    expect(groupMeta({ sections: [{ beat: 0 }], cues: [], notes: [] })).toEqual({ long: '1 section', short: '1 sec' })
+    expect(groupMeta({ sections: [], cues: [], notes: [] })).toEqual({ long: 'empty', short: 'empty' })
+  })
+
+  it('gives the section ranges with their row keys', () => {
+    expect(sectionRanges(encore)).toEqual([{ key: '0', startBeat: 0, endBeat: 60 }, { key: '60', startBeat: 60, endBeat: 120 }])
+  })
+
+  it('undoes the latest step of the shown tracks, blocked when it changed a hidden track', () => {
+    const history = [
+      { label: 'Edit A', drafts: { [A]: {} } },
+      { label: 'Fill both', drafts: { [A]: {}, [E]: {} } },
+      { label: 'Edit E', drafts: { [E]: {} } },
+    ]
+    expect(findUndo(history, [A, E])).toEqual({ index: 2, label: 'Edit E', blocked: false })
+    expect(findUndo(history, [A])).toEqual({ index: 1, label: 'Fill both', blocked: true })
+    expect(findUndo(history.slice(0, 1), [A])).toEqual({ index: 0, label: 'Edit A', blocked: false })
+    expect(findUndo(history, ['objects/track/other.apx'])).toBeNull()
+  })
+
+  it('takes tracks out of the undo steps and drops the steps left empty', () => {
+    const G = 'objects/track/gone.apx'
+    const history = [
+      { label: 'Edit A', drafts: { [A]: { 0: 1 } } },
+      { label: 'Fill A and gone', drafts: { [A]: { 0: 2 }, [G]: {} } },
+      { label: 'Edit gone', drafts: { [G]: {} } },
+    ]
+    // A track deleted in Designer no longer blocks the step: it undoes on A alone.
+    expect(findUndo(history, [A])).toEqual({ index: 1, label: 'Fill A and gone', blocked: true })
+    const pruned = dropTracks(history, (p) => p === G)
+    expect(pruned).toEqual([history[0], { label: 'Fill A and gone', drafts: { [A]: { 0: 2 } } }])
+    expect(findUndo(pruned, [A])).toEqual({ index: 1, label: 'Fill A and gone', blocked: false })
+    expect(history[1].drafts[G]).toEqual({})
+
+    // After Apply wrote A only: E keeps its part of a step over both tracks.
+    const both = [{ label: 'Fill both', drafts: { [A]: {}, [E]: { 60: 1 } } }, { label: 'Edit A', drafts: { [A]: {} } }]
+    expect(dropTracks(both, (p) => p === A)).toEqual([{ label: 'Fill both', drafts: { [E]: { 60: 1 } } }])
+  })
+
+  it('lists in the cue fill only the tracks with a row that can hold a cue, in both modes', () => {
+    const rows = buildTrackGroups(all).flatMap((g) => g.list.rows)
+    const noteOnly = rows.find((r) => r.track === A && r.beat === 90)
+    const enc60 = rows.find((r) => r.track === E && r.beat === 60)
+    const enc0 = rows.find((r) => r.track === E && r.beat === 0)
+    for (const across of ['track', 'all']) {
+      const plan = buildCueFillTracks([noteOnly, enc0, enc60], rows, { ...DEFAULT_CUE_FILL, across })
+      expect(plan.groups.map((g) => g.track)).toEqual([E])
+      expect(plan.items.map((i) => i.text)).toEqual(['2'])
+    }
   })
 })
 

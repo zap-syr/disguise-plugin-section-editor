@@ -88,7 +88,8 @@ export function buildSectionList(snapshot, draft = NO_DRAFT) {
 
   for (const item of items.values()) {
     const d = draft[item.key]
-    const atSectionStart = sections.some((s) => Math.abs(s.beat - item.beat) < EPS)
+    const startIndex = sections.findIndex((s) => Math.abs(s.beat - item.beat) < EPS)
+    const atSectionStart = startIndex >= 0
     const note = buildPart(item.note, d?.note)
     const cue = buildPart(item.cue, d?.cue)
     note.writeBeat = item.noteBeat ?? item.beat
@@ -105,6 +106,8 @@ export function buildSectionList(snapshot, draft = NO_DRAFT) {
       seconds: item.seconds,
       section: sections.length ? sectionIndexAt(sections, item.beat) + 1 : null,
       atSectionStart,
+      // Length of the section: up to the next one, the last runs to the end of the track.
+      durationSeconds: atSectionStart ? sectionDuration(snapshot, startIndex) : null,
       ...note,
       cue,
     })
@@ -124,6 +127,13 @@ export function buildSectionList(snapshot, draft = NO_DRAFT) {
     c.duplicate = used.get(c.text) > 1
   }
   return list
+}
+
+// Seconds from section i to the next section (or the end of the track), never negative.
+function sectionDuration(snapshot, i) {
+  const { sections, track } = snapshot
+  const end = sections[i + 1]?.seconds ?? track.lengthSeconds
+  return Math.max(0, end - sections[i].seconds) || 0
 }
 
 // Seconds of a beat that is not a section start, through the nearest section (cues read from
@@ -178,6 +188,92 @@ export function settledParts(list, draft) {
     if (d.cue && (!row || row.cue.text === (row.cue.current ?? ''))) settled.push({ key, part: 'cue' })
   }
   return settled
+}
+
+// --- Several tracks: the All tracks mode shows one group of rows per track ---
+
+// The tracks a snapshot shows, each shaped like a one-track snapshot: every track of an All tracks
+// snapshot (trackSnapshots, in name order), else the snapshot itself.
+export function trackViews(snapshot) {
+  if (!snapshot) return []
+  return snapshot.trackSnapshots ?? [snapshot]
+}
+
+// Row id, unique across tracks: row.key (String(beat)) is only unique within its track and stays the
+// draft key there.
+export const rowId = (path, key) => `${path}\n${key}`
+
+// One group per shown track, in table order: { path, name, snapshot, list, counts }. Each track's
+// rows are built with its own draft (draftOf(path)) and carry track (the path) and id (rowId).
+export function buildTrackGroups(snapshot, draftOf = () => NO_DRAFT) {
+  return trackViews(snapshot).map((view) => {
+    const path = view.track?.path ?? ''
+    const list = buildSectionList(view, draftOf(path))
+    for (const row of list.rows) {
+      row.track = path
+      row.id = rowId(path, row.key)
+    }
+    return { path, name: view.track?.name ?? '', snapshot: view, list, counts: summarize(list) }
+  })
+}
+
+// Edits of a track not written yet: the parts to write and the conflicts.
+export const changeCount = (counts) => counts.toWrite + counts.note.conflict + counts.cue.conflict
+
+// summarize() added up over groups, plus changed: [{ path, name, changes }] for the tracks with changes.
+export function totalCounts(groups) {
+  const part = () => ({ create: 0, change: 0, remove: 0, conflict: 0 })
+  const total = { notes: 0, cues: 0, note: part(), cue: part(), invalidCues: 0, duplicateCues: 0, toWrite: 0, changed: [] }
+  for (const g of groups) {
+    const c = g.counts
+    for (const k of ['notes', 'cues', 'invalidCues', 'duplicateCues', 'toWrite']) total[k] += c[k]
+    for (const p of ['note', 'cue']) for (const k of Object.keys(total[p])) total[p][k] += c[p][k]
+    const changes = changeCount(c)
+    if (changes) total.changed.push({ path: g.path, name: g.name, changes })
+  }
+  return total
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+// "5 changes on 2 tracks: Act 1 (3), Encore (2)" from totalCounts().changed.
+export function changesText(changed) {
+  const n = changed.reduce((sum, t) => sum + t.changes, 0)
+  return `${plural(n, 'change')} on ${plural(changed.length, 'track')}: ${changed.map((t) => `${t.name} (${t.changes})`).join(', ')}`
+}
+
+// Meta of a track group header, from what Designer has: "5 sections, 3 cues, 2 notes" (parts with
+// none left out) or "empty"; short: "5 sec" for a narrow window.
+export function groupMeta(snapshot) {
+  const counts = [[snapshot.sections.length, 'section'], [snapshot.cues.length, 'cue'], [snapshot.notes.length, 'note']]
+  const parts = counts.filter(([n]) => n).map(([n, word]) => plural(n, word))
+  if (!parts.length) return { long: 'empty', short: 'empty' }
+  return { long: parts.join(', '), short: `${snapshot.sections.length} sec` }
+}
+
+// Undo: history is [{ label, drafts: { [path]: draft before the step } }], oldest first. The step
+// to undo is the latest one that touched a shown track; it is blocked when it also touched a track
+// that is not shown (a bulk edit over several tracks is undone where they are all shown).
+// Returns { index, label, blocked } or null.
+export function findUndo(history, shownPaths) {
+  const shown = new Set(shownPaths)
+  for (let i = history.length - 1; i >= 0; i--) {
+    const tracks = Object.keys(history[i].drafts)
+    if (!tracks.some((p) => shown.has(p))) continue
+    return { index: i, label: history[i].label, blocked: !tracks.every((p) => shown.has(p)) }
+  }
+  return null
+}
+
+// History without the drafts of the tracks drop(path) picks (written by Apply, or gone from the
+// project); a step left with no track is dropped. The steps are copies, history is not changed.
+export function dropTracks(history, drop) {
+  const result = []
+  for (const step of history) {
+    const drafts = Object.fromEntries(Object.entries(step.drafts).filter(([path]) => !drop(path)))
+    if (Object.keys(drafts).length) result.push({ ...step, drafts })
+  }
+  return result
 }
 
 // --- Quick filters: show the gaps to fill, or the rows edited in the draft ---
@@ -301,11 +397,13 @@ export const DEFAULT_CUE_FILL = {
   every: 1,
   level: 1,
   existing: 'keep', // 'keep' | 'overwrite'
+  across: 'track', // 'track' | 'all': a selection on several tracks, see buildCueFillTracks
 }
 
-// Numbers for the selected rows (in beat order). Only rows that can hold a cue take part; "every"
-// picks every Nth of them. Continue starts after the last cue shown before the first picked row;
-// with Keep, a kept numeric cue becomes the base for the next number (in Continue mode).
+// Numbers for the selected rows (in table order). Only rows that can hold a cue take part; "every"
+// picks every Nth of them. Continue starts after the last cue shown before the first picked row, on
+// that row's track (allRows may hold several tracks); with Keep, a kept numeric cue becomes the base
+// for the next number (in Continue mode).
 // Returns { items: [{ row, text }], errors, previous: { text, beat } | null, startFromNumber }.
 export function buildCueFill(selected, allRows, settings) {
   const result = { items: [], errors: [], previous: null, startFromNumber: false }
@@ -320,8 +418,8 @@ export function buildCueFill(selected, allRows, settings) {
     return result
   }
 
-  const first = targets[0].beat
-  const before = allRows.filter((r) => r.beat < first - EPS && shownCue(r))
+  const { beat: first, track } = targets[0]
+  const before = allRows.filter((r) => r.track === track && r.beat < first - EPS && shownCue(r))
   if (before.length) {
     const last = before[before.length - 1]
     result.previous = { text: shownCue(last), beat: last.beat, seconds: last.seconds }
@@ -355,6 +453,38 @@ export function buildCueFill(selected, allRows, settings) {
   return result
 }
 
+// Fill cues on a selection that may span several tracks (rows carry track; allRows hold the rows of
+// every shown track). settings.across 'track': every track is numbered on its own (Continue from that
+// track's last cue before its first selected row, Manual from First number); 'all': one run of
+// numbers through the selected rows in table order. Tracks without a selected row that can hold a
+// cue are passed over. One track: the same as buildCueFill. nameOf(track) names a track in errors.
+// Returns buildCueFill's fields (previous of the first track; startFromNumber when any track starts
+// from First number) and groups: [{ track, items, previous }] in table order.
+export function buildCueFillTracks(selected, allRows, settings, nameOf = (track) => track) {
+  const tracks = [...new Set(selected.filter((r) => r.cue.editable).map((r) => r.track))]
+  if (tracks.length < 2 || settings.across === 'all') {
+    const plan = buildCueFill(selected, allRows, settings)
+    const first = tracks[0]
+    const groups = tracks.map((track) => ({
+      track,
+      items: plan.items.filter((i) => i.row.track === track),
+      previous: track === first ? plan.previous : null,
+    }))
+    return { ...plan, groups }
+  }
+
+  const result = { items: [], errors: [], previous: null, startFromNumber: false, groups: [] }
+  for (const track of tracks) {
+    const plan = buildCueFill(selected.filter((r) => r.track === track), allRows, settings)
+    result.items.push(...plan.items)
+    result.errors.push(...plan.errors.map((e) => `${nameOf(track)}: ${e}`))
+    result.startFromNumber ||= plan.startFromNumber
+    if (!result.groups.length) result.previous = plan.previous
+    result.groups.push({ track, items: plan.items, previous: plan.previous })
+  }
+  return result
+}
+
 // --- Layers that play in a section ---
 
 // [startBeat, endBeat) of the section a section-start row opens, or null for other rows.
@@ -363,6 +493,17 @@ export function sectionRange(snapshot, row) {
   const { sections } = snapshot
   const i = sectionIndexAt(sections, row.beat)
   return { startBeat: sections[i].beat, endBeat: i + 1 < sections.length ? sections[i + 1].beat : snapshot.track.lengthBeats }
+}
+
+// [startBeat, endBeat) of every section, with the key of its row (String(beat): section starts are
+// the first slots of buildSectionList).
+export function sectionRanges(snapshot) {
+  const { sections, track } = snapshot
+  return sections.map((s, i) => ({
+    key: String(s.beat),
+    startBeat: s.beat,
+    endBeat: i + 1 < sections.length ? sections[i + 1].beat : track.lengthBeats,
+  }))
 }
 
 // Counts from the snapshot's layer spans ([tStart, tEnd, state]); state 1 = muted, 2 = disabled.

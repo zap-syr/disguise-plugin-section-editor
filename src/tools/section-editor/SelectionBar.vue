@@ -5,6 +5,8 @@
 // so a fixed backdrop here would not cover the window).
 defineProps({
   count: { type: Number, required: true },
+  // Tracks the selected rows are on (All tracks mode): "5 selected on 2 tracks".
+  tracks: { type: Number, default: 1 },
   open: { type: String, default: '' },
   removeCounts: { type: Object, required: true }, // { cues, notes, both }
 })
@@ -14,20 +16,21 @@ defineEmits(['toggle', 'remove', 'deselect'])
 <template>
   <div class="sel-bar">
     <span class="sel-count">{{ count }}</span>
-    <span class="sel-label">selected</span>
+    <!-- Hidden in a narrow window with the track count: the pill keeps the number. -->
+    <span class="sel-label">selected{{ tracks > 1 ? ` on ${tracks} tracks` : '' }}</span>
     <span class="bar-sep" />
-    <button type="button" class="bar-btn" :class="{ active: open === 'cues' }" title="Fill the cues of the selected rows with numbers" @click="$emit('toggle', 'cues')">
+    <button type="button" class="bar-btn pick" :class="{ active: open === 'cues' }" title="Fill the cues of the selected rows with numbers" @click="$emit('toggle', 'cues')">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4L7 20 M17 4l-2 16 M4 9h16 M3 15h16" /></svg>
       <span>Fill cues</span>
     </button>
-    <button type="button" class="bar-btn" :class="{ active: open === 'notes' }" title="Fill the notes of the selected rows from a template" @click="$emit('toggle', 'notes')">
+    <button type="button" class="bar-btn pick" :class="{ active: open === 'notes' }" title="Fill the notes of the selected rows from a template" @click="$emit('toggle', 'notes')">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16z M13 7l4 4" /></svg>
       <span>Fill notes</span>
     </button>
     <div class="menu-anchor">
       <button
         type="button"
-        class="bar-btn"
+        class="bar-btn remove"
         :class="{ active: open === 'remove' }"
         aria-haspopup="menu"
         :aria-expanded="open === 'remove'"
@@ -55,8 +58,8 @@ defineEmits(['toggle', 'remove', 'deselect'])
       </div>
     </div>
     <span class="bar-sep" />
-    <button type="button" class="link-btn deselect-text" title="Clear the selection, the rows stay as they are (Esc)" @click="$emit('deselect')">Deselect</button>
-    <button type="button" class="icon-btn deselect-icon" aria-label="Deselect" title="Clear the selection, the rows stay as they are (Esc)" @click="$emit('deselect')">
+    <button type="button" class="bar-btn neutral deselect-text" title="Clear the selection, the rows stay as they are (Esc)" @click="$emit('deselect')">Deselect</button>
+    <button type="button" class="bar-btn neutral deselect-icon" aria-label="Deselect" title="Clear the selection, the rows stay as they are (Esc)" @click="$emit('deselect')">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12 M18 6L6 18" /></svg>
     </button>
   </div>
@@ -149,57 +152,55 @@ defineEmits(['toggle', 'remove', 'deselect'])
   height: 10px;
   stroke-width: 2;
 }
-.link-btn {
-  flex: none;
-  padding: 0;
-  background: none;
-  border: none;
-  border-radius: 4px;
+/* Neutral raised button (Deselect). */
+.bar-btn.neutral {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: #3a3a3a;
   color: #d4d4d4;
-  font: inherit;
-  font-size: 12px;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
-  transition: color 0.2s ease;
 }
-.link-btn:hover {
-  color: #f2f2f2;
-}
-.link-btn:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px #0a84ff;
-}
-.icon-btn {
-  display: inline-grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  /* No browser button padding: it would push the 14px icon off centre. */
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: #9c9c9c;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-.icon-btn:hover {
-  background: #333333;
+.bar-btn.neutral:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: #555555;
   color: #ffffff;
 }
-.icon-btn:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px #0a84ff;
+.bar-btn.neutral svg {
+  color: #aeaeae;
 }
-.icon-btn svg {
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.8;
-  stroke-linejoin: round;
-  stroke-linecap: round;
+.bar-btn.neutral:hover svg {
+  color: #ffffff;
+}
+/* Main actions on the selection: blue tint, like From timeline / From playhead. */
+.bar-btn.pick {
+  background: rgba(10, 132, 255, 0.12);
+  border-color: rgba(10, 132, 255, 0.45);
+  color: #ffffff;
+}
+.bar-btn.pick svg {
+  color: #0a84ff;
+}
+.bar-btn.pick:hover {
+  background: rgba(10, 132, 255, 0.22);
+  border-color: #0a84ff;
+  color: #ffffff;
+}
+.bar-btn.pick.active {
+  background: rgba(10, 132, 255, 0.30);
+  border-color: #0a84ff;
+}
+/* Destructive menu: red tint; open looks like hover. */
+.bar-btn.remove {
+  background: rgba(239, 68, 68, 0.10);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #ffffff;
+}
+.bar-btn.remove svg {
+  color: #ef4444;
+}
+.bar-btn.remove:hover,
+.bar-btn.remove.active {
+  background: rgba(239, 68, 68, 0.20);
+  border-color: #ef4444;
+  color: #ffffff;
 }
 .deselect-icon {
   display: none;
@@ -293,7 +294,7 @@ defineEmits(['toggle', 'remove', 'deselect'])
     display: none;
   }
   .deselect-icon {
-    display: inline-grid;
+    display: inline-flex;
   }
   .bar-btn {
     padding: 0 8px;
